@@ -6,45 +6,218 @@ Command-line interface for running Stellar Testnet scenario tests.
 
 ```bash
 cd esure-cli
-npm install
+npm ci
 npm run build
 ```
+
+The CLI is not published to npm yet. The commands below use the built entry
+point directly so they work from this repository checkout.
 
 ## Usage
 
 ### List bundled scenarios
 
 ```bash
-npx esure list
+node ./dist/cli.js list
 ```
 
 ### Validate a scenario file
 
 ```bash
-npx esure validate ./my-scenario.yaml
-npx esure validate ./my-scenario.json
+node ./dist/cli.js validate ./my-scenario.yaml
+node ./dist/cli.js validate ./my-scenario.json
 ```
+
+### Validate an archived JSON report offline
+
+```bash
+npx esure report validate ./run-report.json
+npx esure report validate ./run-report.json --output json
+```
+
+### Validate scenario input from a PowerShell pipeline
+
+The CLI can validate JSON or YAML piped through standard input. `--format`
+specifies the input syntax; `--output json` independently selects the CLI
+response format. Stdin definitions use the same 16 KiB bound and validation
+rules as other scenario definitions.
+
+PowerShell reads the file as UTF-8, and `$OutputEncoding` tells PowerShell how
+to encode text sent to native programs. The example below captures and
+propagates the CLI exit code (`0` for valid input, `1` for invalid input).
+
+Run these commands from the `esure-cli` directory.
+
+**Run from source** (uses the installed `tsx` development dependency):
+
+```powershell
+$previousOutputEncoding = $OutputEncoding
+try {
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    Get-Content -Raw -Encoding UTF8 .\my-scenario.yaml |
+        .\node_modules\.bin\tsx.cmd .\src\cli.ts validate --stdin --format yaml
+    $validationExitCode = $LASTEXITCODE
+}
+finally {
+    $OutputEncoding = $previousOutputEncoding
+}
+if ($validationExitCode -ne 0) { exit $validationExitCode }
+```
+
+**Run the compiled CLI entry point** (build it first, then run from `esure-cli`).
+The `tsx` loader resolves the backend's TypeScript source imports used by the CLI:
+
+```powershell
+$previousOutputEncoding = $OutputEncoding
+try {
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    Get-Content -Raw -Encoding UTF8 .\my-scenario.yaml |
+        node --import tsx .\dist\cli.js validate --stdin --format yaml
+    $validationExitCode = $LASTEXITCODE
+}
+finally {
+    $OutputEncoding = $previousOutputEncoding
+}
+if ($validationExitCode -ne 0) { exit $validationExitCode }
+```
+
+Use `--format json` for JSON input. Standard input is supported for validation;
+running a scenario still takes a bundled scenario ID or a file path.
 
 ### Run a bundled scenario
 
 ```bash
-npx esure run xlm-payment
-npx esure run issued-asset-payment
+node ./dist/cli.js run xlm-payment
+node ./dist/cli.js run issued-asset-payment
 ```
 
 ### Run a scenario from file
 
 ```bash
-npx esure run ./my-scenario.yaml
-npx esure run ./my-scenario.json
+node ./dist/cli.js run ./my-scenario.yaml
+node ./dist/cli.js run ./my-scenario.json
 ```
 
 ### JSON output
 
 ```bash
-npx esure list --output json
-npx esure validate ./my-scenario.yaml --output json
-npx esure run xlm-payment --output json
+node ./dist/cli.js list --output json
+node ./dist/cli.js validate ./my-scenario.yaml --output json
+node ./dist/cli.js run xlm-payment --output json
+```
+
+## Common Workflows
+
+The examples below assume the CLI has been built as described in
+[Installation](#installation), and commands are run from the `esure-cli`
+directory.
+Each run executes against Stellar Testnet and may create temporary Testnet
+accounts. If running from the repository root instead, prefix the CLI path
+with `./esure-cli/`.
+
+### Run every bundled scenario in sequence
+
+Use this in a scheduled or manual Testnet sweep when you want every bundled
+scenario attempted, even if an earlier one fails. `jq` reads the bundled IDs
+from the CLI, and the loop returns a failing exit code if any run fails.
+
+```bash
+set -euo pipefail
+scenario_ids=$(
+  node ./dist/cli.js list --output json \
+    | jq -r '.scenarios[].id'
+) || exit 1
+failures=""
+
+while IFS= read -r scenario; do
+  [ -n "$scenario" ] || continue
+  if node ./dist/cli.js run "$scenario"; then
+    printf 'PASS %s\n' "$scenario"
+  else
+    status=$?
+    printf 'FAIL %s (exit %s)\n' "$scenario" "$status" >&2
+    failures="${failures}${failures:+, }${scenario}"
+  fi
+done <<EOF
+$scenario_ids
+EOF
+
+if [ -n "$failures" ]; then
+  printf 'Failed scenarios: %s\n' "$failures" >&2
+  exit 1
+fi
+```
+
+Some bundled scenarios intentionally test rejected operations. Check their
+reports when interpreting a nonzero exit status; the CLI returns failure when
+an execution step fails, even if that failure is the behavior the scenario
+tests.
+
+### Extract transaction hashes from JSON
+
+Use machine-readable output when a later script needs transaction hashes.
+`--output json` sends the run report to standard output; `jq` prints only hashes
+that are present in successful step results.
+
+```bash
+set -o pipefail
+node ./dist/cli.js run xlm-payment --output json \
+  | jq -r '.steps[]?.transactionHash // empty'
+```
+
+### Fail CI when a scenario fails
+
+Use the CLI's exit status directly in a CI step. It returns `1` when a run
+fails, an assertion fails, or execution errors, so the job fails without
+parsing human-readable output.
+
+```bash
+node ./dist/cli.js run-suite xlm-payment issued-asset-payment path-payment
+```
+
+To keep going after a failed scenario and report the rest of the suite, omit
+`--fail-fast` (as above). Add `--fail-fast` to stop on the first failure.
+
+### Save a timestamped JSON report
+
+Use `--report-file` to retain a structured report as a CI artifact or local
+diagnostic. The timestamp avoids overwriting prior runs; reports contain
+execution results, so store them according to your project's artifact policy.
+
+```bash
+mkdir -p reports
+timestamp=$(date -u +%Y%m%dT%H%M%SZ)
+node ./dist/cli.js run issued-asset-payment \
+  --report-file "reports/${timestamp}-issued-asset-payment.json"
+```
+
+### Validate staged custom scenarios before committing
+
+Use this as `.git/hooks/pre-commit` in a repository that keeps custom scenario
+files under `custom-scenarios/`. It validates staged additions and modifications
+and blocks the commit if any scenario is invalid. Build the CLI before using the
+hook.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+files=$(git diff --cached --name-only --diff-filter=ACMR -- \
+  'custom-scenarios/*.yaml' \
+  'custom-scenarios/*.yml' \
+  'custom-scenarios/*.json')
+
+if [ -z "$files" ]; then
+  exit 0
+fi
+
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  printf 'Validating %s\n' "$file"
+  node ./esure-cli/dist/cli.js validate "$file"
+done <<EOF
+$files
+EOF
 ```
 
 ## CI Integration
@@ -75,7 +248,7 @@ jobs:
           npm ci
           npm run build
       - name: Run Stellar tests
-        run: npx esure run ./scenarios/payment-test.yaml --output json
+        run: node ./dist/cli.js run xlm-payment --output json
 ```
 
 ## Security
@@ -97,6 +270,7 @@ Generated Testnet secrets remain ephemeral and are never persisted.
 Lists all bundled scenarios available in ESURE.
 
 **Options:**
+
 - `--output json`: Output in JSON format
 
 ### `esure validate <file>`
@@ -104,53 +278,180 @@ Lists all bundled scenarios available in ESURE.
 Validates a scenario file without executing it.
 
 **Arguments:**
+
 - `<file>`: Path to .json, .yaml, or .yml scenario file
 
 **Options:**
+
 - `--output json`: Output validation result in JSON format
+- `--stdin --format <json|yaml>`: Read bounded scenario input from standard input
 
 **Exit codes:**
+
 - `0`: Valid scenario
 - `1`: Invalid scenario or validation error
+
+### `esure report validate <file>`
+
+Validates an archived JSON run report against the backend's maintained report
+contract without network access or scenario execution. Files larger than 5 MiB
+are rejected.
+
+**Options:**
+- `--output json`: Output the validation result in JSON format
+
+**Exit codes:**
+- `0`: Valid report
+- `1`: Invalid, unreadable, unsupported, or oversized report
 
 ### `esure run <target>`
 
 Executes a scenario on Stellar Testnet.
 
 **Arguments:**
+
 - `<target>`: Bundled scenario ID (e.g., `xlm-payment`) or path to scenario file
 
 **Options:**
-- `--output json`: Output execution report in JSON format
+- `--output, -o json`: Output execution report in JSON format
+- `--timeout-ms <ms>`: Overall run timeout in milliseconds (default: 120000)
+- `--ascii`: Use ASCII status markers (PASS/FAIL) instead of Unicode glyphs
 
 **Exit codes:**
+
 - `0`: All steps and assertions passed
-- `1`: One or more steps or assertions failed, or execution error
+- `1`: One or more steps or assertions failed, execution error, or run timeout
+- `130`: Interrupted by SIGINT
+- `143`: Terminated by SIGTERM
+
+When `--output json` is requested, argument errors and cancellation responses are emitted to `stderr` in a structured JSON error envelope (`{"error": {"code": "...", "message": "..."}}`).
+
+### `esure run-suite <id|file> [<id|file>...]`
+
+Runs multiple scenarios sequentially. Targets can be bundled scenario IDs or paths to local scenario files (`.json`, `.yaml`, `.yml`). All targets are resolved and validated before any network execution starts; a target that fails validation aborts the suite with a machine-readable error (`code: "VALIDATION_FAILED"`) listing each failing target. The suite is capped at 50 scenarios per invocation.
+
+**Arguments:**
+- `<id|file>...`: Bundled scenario IDs and/or scenario file paths, executed in the order given
+
+**Options:**
+- `--fail-fast`: Stop after first failure
+- `--output json`: Output in JSON format
+- `--report-file <path>`: Write a JSON suite report artifact
+- `--junit <path>`: Write a JUnit XML artifact
+
+**JSON output** includes planned versus executed counts and explicit `skipped` records for scenarios not run due to `--fail-fast`:
+
+```json
+{
+  "status": "failed",
+  "planned": 3,
+  "executed": 2,
+  "total": 3,
+  "passed": 1,
+  "failed": 1,
+  "skipped": 1,
+  "scenarios": [
+    { "scenarioId": "a", "status": "passed", "summary": { ... } },
+    { "scenarioId": "b", "status": "failed", "summary": { ... } },
+    { "scenarioId": "c", "status": "skipped" }
+  ]
+}
+```
+
+JUnit XML output represents unexecuted scenarios as `<testcase ...><skipped/></testcase>` so CI systems report them as skipped rather than missing.
+
+**Examples:**
+
+```bash
+# Bundled IDs only
+esure run-suite xlm-payment issued-asset-payment path-payment
+
+# Local file targets with a JUnit artifact
+esure run-suite ./suite/a.yaml ./suite/b.json --junit results.xml
+
+# Mixed bundled IDs and files
+esure run-suite xlm-payment ./custom/checks.yaml --fail-fast
+```
+
+---
+
+### `esure completions <shell>`
+
+Generate shell command completions for Bash, Zsh, Fish, or PowerShell.
+
+**Arguments:**
+- `<shell>`: `bash`, `zsh`, `fish`, or `powershell`
+
+**Examples:**
+
+```bash
+# Bash completion
+esure completions bash > /etc/bash_completion.d/esure
+# or source in your shell:
+source <(esure completions bash)
+
+# Zsh completion
+esure completions zsh > /usr/local/share/zsh/site-functions/_esure
+# or source in your shell:
+source <(esure completions zsh)
+
+# Fish completion
+esure completions fish > ~/.config/fish/completions/esure.fish
+# or source in the current session:
+esure completions fish | source
+
+# PowerShell completion (Windows)
+# Add to $PROFILE for permanent effect:
+esure completions powershell | Out-File -Encoding UTF8 "$HOME\Documents\PowerShell\esure_completions.ps1"
+. "$HOME\Documents\PowerShell\esure_completions.ps1"
+# or load for the current session only:
+esure completions powershell | Invoke-Expression
+```
+
+PowerShell completion uses `Register-ArgumentCompleter` with native command support. All command names and option flags are single-quoted so names containing hyphens (e.g. `--fail-fast`, `--report-file`) work correctly without word-splitting. File path completion for `run`, `validate`, and `init` automatically quotes paths that contain spaces.
+
+Completion snapshots for all four shells are stored in `snapshots/` and can be regenerated with:
+
+```bash
+npm run build
+node scripts/generate-completion-snapshot.mjs
+```
+
+### `esure doctor`
+
+Diagnose the local installation. Checks for the compiled CLI build artifact,
+the backend package, and a supported Node.js version.
+
+```bash
+esure doctor
+```
+
+Exit code is `0` when all checks pass, `1` otherwise.
 
 ## Examples
 
 ```bash
 # List available scenarios
-npx esure list
+node ./dist/cli.js list
 
 # Validate local scenario
-npx esure validate ./tests/trustline-test.yaml
+node ./dist/cli.js validate ./tests/trustline-test.yaml
 
 # Run bundled scenario
-npx esure run insufficient-xlm-balance
+node ./dist/cli.js run insufficient-xlm-balance
 
 # Run custom scenario with JSON output
-npx esure run ./tests/custom.yaml --output json
+node ./dist/cli.js run ./tests/custom.yaml --output json
 
 # CI integration
-npx esure run ./scenarios/integration.yaml && echo "Tests passed!"
+node ./dist/cli.js run xlm-payment && echo "Tests passed!"
 ```
 
 ## Output Formats
 
 ### Human-readable output (default)
 
-```
+```text
 Running scenario: XLM payment
 ID: xlm-payment (v1)
 
