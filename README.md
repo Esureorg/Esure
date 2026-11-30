@@ -364,15 +364,22 @@ The Render free tier sleeps after 15 minutes of inactivity. To keep the backend 
 
 ## Current MVP status
 
-| Capability | Shipped in this checkout | Planned / proposal |
-| --- | --- | --- |
-| Testnet scenarios and reports | Bounded scenario validation, classic Stellar execution, expected-failure reporting, and dashboard reports are shipped. Mainnet is rejected. | Mainnet use is out of scope. |
-| Published scenario catalogue | Optional PostgreSQL catalogue with version history and migration checks; see the [persistence implementation](esure-backend/src/persistence.ts). | No additional catalogue phase is recorded. |
-| Run history | Reports are in memory by default. `RUN_PERSISTENCE_ENABLED=true` with `PERSISTENCE_MODE=published` opts into PostgreSQL report storage; see the [run stores](esure-backend/src/run-store.ts). | Durable run execution, worker leases, and recovery are planned in [#21](https://github.com/Esureorg/Esure/issues/21). |
-| Primary browser journey | Playwright covers scenario selection, run start, polling, and passed/failed reports in the [journey test](esure-frontend/e2e/primary-journey.spec.ts); the [monorepo workflow](.github/workflows/ci.yml) runs it. | No additional primary-journey work is recorded. |
-| Soroban contract testing | Not in the MVP execution path. | Design examples are proposals in [esure-contracts](esure-contracts/PROPOSAL.md). |
+| Area | Status |
+| --- | --- |
+| Declarative scenario validation | Implemented |
+| XLM and issued-asset Testnet execution | Implemented |
+| Expected-failure reporting | Implemented |
+| Dashboard and report rendering | Implemented |
+| Unit and API test suite | Implemented |
+| Monorepo CI | Implemented |
+| Published scenario PostgreSQL catalogue | Optional foundation implemented |
+| Persistent run execution and evidence | Planned |
+| Automated primary browser journey | Implemented in frontend checks (`npm run test:e2e` with Playwright) |
 
 Active work is tracked in [GitHub Issues](https://github.com/Esureorg/Esure/issues).
+Maintained backlog/status pages with retained historical snapshots are
+[CONTRIBUTOR_BACKLOG.md](CONTRIBUTOR_BACKLOG.md) and
+[esure-docs/BACKLOG.md](esure-docs/BACKLOG.md).
 
 ## Troubleshooting
 
