@@ -401,8 +401,15 @@ export function compareReports(a: RunReport, b: RunReport): ReportComparison {
   // index is occurrence count of this assertion type in the report.
   // The type is stored alongside the key (rather than re-derived via split("#"))
   // so assertion types containing "#" cannot corrupt the reported type.
+  function getAssertionReferenceKey(assertion: AssertionResult): string | null {
+    return typeof assertion.type === "string" && assertion.type.length > 0
+      ? assertion.type
+      : null;
+  }
+
   function getAssertionKeyMap(assertions: AssertionResult[]) {
     const keyMap = new Map<string, { type: string; assertion: AssertionResult }>();
+    const refMap = new Map<string, AssertionResult[]>();
     const counts = new Map<string, number>();
 
     for (const assertion of assertions) {
