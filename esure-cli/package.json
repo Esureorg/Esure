@@ -16,6 +16,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "dev": "tsx src/cli.ts",
+    "doctor": "tsx src/cli.ts doctor",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"
