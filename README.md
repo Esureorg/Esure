@@ -339,6 +339,21 @@ npm run check
 Normal automated tests do not submit real transactions. The opt-in Testnet
 smoke test is documented in the [backend README](esure-backend/README.md).
 
+### Repository doctor
+
+From the repository root, run `npm run doctor` to check Node.js, the package
+lockfile (including npm workspace synchronization), workspace manifests,
+installed dependencies, and the CLI build artifact:
+
+```bash
+npm run doctor
+npm run doctor -- --output json
+```
+
+Each check prints its status and, when it fails, a safe repair command. The
+doctor never reads or prints secret environment values, and it exits non-zero
+when any check fails so it can be used as a fast local or CI gate.
+
 ## Persistence
 
 The default `PERSISTENCE_MODE=disabled` configuration keeps runtime state in

@@ -218,7 +218,7 @@ export class StellarTestnetGateway implements LedgerGateway {
       const startedAt = clock.isoNow();
       const startMark = clock.monotonicNow();
       try {
-        const result = await executeBounded(definition.id, options, async () => this.executeOperation(definition, accounts, assets));
+        const result = await executeBounded(definition.id, options, async (signal) => this.executeOperation(definition, accounts, assets, signal));
         const timed = withTiming(result, startedAt, startMark, clock);
         const outcome = { result: timed, succeeded: true } satisfies StepOutcome;
         outcomes.set(definition.id, outcome);
@@ -255,9 +255,9 @@ export class StellarTestnetGateway implements LedgerGateway {
       : new Asset(definition.code, required(accounts, definition.issuer).publicKey());
   }
 
-  private async executeOperation(definition: ScenarioStep, accounts: Map<string, Keypair>, assets: Map<string, Asset>): Promise<StepResult> {
+  private async executeOperation(definition: ScenarioStep, accounts: Map<string, Keypair>, assets: Map<string, Asset>, signal: AbortSignal): Promise<StepResult> {
     if (definition.type === "changeTrust") {
-      const response = await this.submit(required(accounts, definition.account), [Operation.changeTrust({ asset: required(assets, definition.asset), ...(definition.limit && { limit: definition.limit }) })]);
+      const response = await this.submit(required(accounts, definition.account), [Operation.changeTrust({ asset: required(assets, definition.asset), ...(definition.limit && { limit: definition.limit }) })], undefined, signal);
       return transactionStep(definition.id, definition.type, response);
     }
     if (definition.type === "payment") {
@@ -265,7 +265,7 @@ export class StellarTestnetGateway implements LedgerGateway {
         destination: required(accounts, definition.to).publicKey(),
         asset: required(assets, definition.asset),
         amount: definition.amount,
-      })], definition.memo);
+      })], definition.memo, signal);
       return transactionStep(definition.id, definition.type, response);
     }
     if (definition.type === "manageSellOffer") {
@@ -274,7 +274,7 @@ export class StellarTestnetGateway implements LedgerGateway {
         buying: required(assets, definition.buyingAsset),
         amount: definition.amount,
         price: definition.price,
-      })]);
+      })], undefined, signal);
       return transactionStep(definition.id, definition.type, response);
     }
 
@@ -296,7 +296,7 @@ export class StellarTestnetGateway implements LedgerGateway {
         destMin: definition.destMin,
         path,
       });
-    const response = await this.submit(required(accounts, definition.from), [operation]);
+    const response = await this.submit(required(accounts, definition.from), [operation], undefined, signal);
     return transactionStep(definition.id, definition.type, response);
   }
 
@@ -316,7 +316,7 @@ export class StellarTestnetGateway implements LedgerGateway {
         if (outcome.succeeded && outcome.result.transactionHash && outcome.result.ledger) {
           const hash = outcome.result.transactionHash;
           const transaction = await executeBounded(`assert-${definition.type}`, options, async () =>
-            this.withHorizonRetry(() => this.#server.transactions().transaction(hash).call(), "transaction lookup"));
+            this.withHorizonRetry(() => this.#server.transactions().transaction(hash).call(), "transaction lookup", options.signal));
           // Only bounded text from the matching successful transaction enters a report.
           if (transaction.hash === hash && transaction.successful && transaction.memo_type === "text" && isTextMemo(transaction.memo)) actual = transaction.memo;
         }
@@ -520,15 +520,15 @@ export class StellarTestnetGateway implements LedgerGateway {
     ReturnType<typeof Operation.manageSellOffer> |
     ReturnType<typeof Operation.pathPaymentStrictReceive> |
     ReturnType<typeof Operation.pathPaymentStrictSend>
-  >, memo?: string) {
-    const account = await this.withHorizonRetry(() => this.#server.loadAccount(source.publicKey()), "account loading");
-    const timebounds = await this.withHorizonRetry(() => this.#server.fetchTimebounds(60), "transaction submission");
+  >, memo?: string, signal?: AbortSignal) {
+    const account = await this.withHorizonRetry(() => this.#server.loadAccount(source.publicKey()), "account loading", signal);
+    const timebounds = await this.withHorizonRetry(() => this.#server.fetchTimebounds(60), "transaction submission", signal);
     const builder = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: Networks.TESTNET, timebounds });
     if (memo !== undefined) builder.addMemo(Memo.text(memo));
     for (const operation of operations) builder.addOperation(operation);
     const transaction = builder.build();
     transaction.sign(source);
-    return this.withHorizonRetry(() => this.#server.submitTransaction(transaction), "transaction submission");
+    return this.withHorizonRetry(() => this.#server.submitTransaction(transaction), "transaction submission", signal);
   }
 
   private async readBalanceOrZero(publicKey: string, asset: Asset, options: LedgerExecutionOptions, stepId: string): Promise<string> {
@@ -582,6 +582,7 @@ export class StellarTestnetGateway implements LedgerGateway {
   private async withHorizonRetry<T>(
     operation: () => Promise<T>,
     request: "transaction submission" | "account loading" | "transaction lookup",
+    signal?: AbortSignal,
   ): Promise<T> {
     const config = {
       maxRetries: Math.max(0, this.#options.horizonRetry?.maxRetries ?? DEFAULT_HORIZON_RETRY_CONFIG.maxRetries),
@@ -619,7 +620,13 @@ export class StellarTestnetGateway implements LedgerGateway {
         const delay = calculateRetryDelay(retries, config);
         // Issue #281: route backoff through the injected sleep so a
         // controllable-clock harness can advance time deterministically.
-        await sleepFn(delay, this.#options.retrySignal);
+        // Honor both the per-operation abort signal (e.g. a cancelled run or
+        // step timeout) and the gateway-level retry signal so backoff never
+        // outlives cancellation.
+        const backoffSignal = signal
+          ? (this.#options.retrySignal ? AbortSignal.any([signal, this.#options.retrySignal]) : signal)
+          : this.#options.retrySignal;
+        await sleepFn(delay, backoffSignal);
       }
     }
   }

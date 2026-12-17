@@ -443,7 +443,7 @@ describe("StellarTestnetGateway Friendbot bounded retry", () => {
       const clock = new ControllableClock();
       const sleep = createFakeSleep(clock);
       const gateway = new StellarTestnetGateway("https://horizon.example", "https://friendbot.example", {
-        horizonRetry: { random: createSeededRandom(7) },
+        horizonRetry: { random: () => 1 },
         sleep,
       });
 
@@ -489,7 +489,8 @@ describe("StellarTestnetGateway Friendbot bounded retry", () => {
       expect(result.steps[0]).toMatchObject({ id: "payment", status: "passed", transactionHash: "transaction-hash" });
       expect(loadAccount).toHaveBeenCalledTimes(1);
       expect(submitTransaction).toHaveBeenCalledTimes(2);
-      expect(sleep).toHaveBeenCalledExactlyOnceWith(1_000);
+      expect(sleep).toHaveBeenCalledTimes(1);
+      expect(sleep).toHaveBeenCalledWith(1_000, expect.any(AbortSignal));
     });
 
     it("does not retry 400 client errors", async () => {
@@ -512,7 +513,7 @@ describe("StellarTestnetGateway Friendbot bounded retry", () => {
       const clock = new ControllableClock();
       const sleep = createFakeSleep(clock);
       const gateway = new StellarTestnetGateway("https://horizon.example", "https://friendbot.example", {
-        horizonRetry: { random: createSeededRandom(7) },
+        horizonRetry: { random: () => 1 },
         sleep,
       });
 
@@ -794,7 +795,7 @@ describe("StellarTestnetGateway Friendbot bounded retry", () => {
         friendbotRetry: {
           maxAttempts: 3,
           baseDelayMs: 1_000,
-          random: createSeededRandom(7),
+          random: () => 1,
         },
       },
     );
@@ -823,6 +824,85 @@ describe("StellarTestnetGateway Friendbot bounded retry", () => {
 
     await expect(gateway.fundAccount(publicKey, controller.signal)).rejects.toThrow("Already aborted");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  describe("Horizon retry cancellation during backoff", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    function paymentScenario(): ValidatedScenario {
+      return {
+        schemaVersion: 1,
+        id: "horizon-cancel-payment",
+        version: 1,
+        name: "Horizon cancellation payment",
+        description: "Verifies cancellation stops Horizon retries before the next request",
+        network: "testnet",
+        contentHash: "sha256:cancel",
+        accounts: [
+          { id: "alice", generate: true, fund: false },
+          { id: "bob", generate: true, fund: false },
+        ],
+        assets: [{ id: "xlm", type: "native" }],
+        steps: [{ id: "payment", type: "payment", from: "alice", to: "bob", asset: "xlm", amount: "1" }],
+        assertions: [],
+      };
+    }
+
+    function horizonError(status: number): Error {
+      return Object.assign(new Error(`HTTP ${status}`), { response: { status } });
+    }
+
+    it.each([1, 2, 3])("stops before request %i when aborted during Horizon backoff", async (failures) => {
+      const loadAccount = vi.spyOn(Horizon.Server.prototype, "loadAccount")
+        .mockRejectedValue(horizonError(503));
+      const fetchTimebounds = vi.spyOn(Horizon.Server.prototype, "fetchTimebounds")
+        .mockResolvedValue({ minTime: 1, maxTime: 2 });
+      const submitTransaction = vi.spyOn(Horizon.Server.prototype, "submitTransaction")
+        .mockResolvedValue({ hash: "transaction-hash", ledger: 1 } as Horizon.HorizonApi.SubmitTransactionResponse);
+
+      const clock = new ControllableClock();
+      const sleep = createFakeSleep(clock);
+      const gateway = new StellarTestnetGateway("https://horizon.example", "https://friendbot.example", {
+        horizonRetry: { maxRetries: 5, baseDelayMs: 1_000, random: () => 1 },
+        sleep,
+      });
+      const controller = new AbortController();
+      const promise = gateway.execute(paymentScenario(), { signal: controller.signal });
+      const expectedDelays = [1_000, 2_000, 4_000];
+
+      const flushUntilSleeps = async (count: number): Promise<void> => {
+        for (let attempt = 0; attempt < 100 && sleep.delays.length < count; attempt += 1) {
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(sleep.delays.length).toBe(count);
+      };
+
+      await flushUntilSleeps(1);
+      expect(sleep.delays).toEqual([expectedDelays[0]]);
+      for (let index = 1; index < failures; index += 1) {
+        clock.advance(expectedDelays[index - 1]);
+        await flushUntilSleeps(index + 1);
+        expect(sleep.delays).toEqual(expectedDelays.slice(0, index + 1));
+      }
+
+      const reason = new Error("Run cancelled during Horizon backoff");
+      controller.abort(reason);
+
+      await expect(promise).rejects.toMatchObject({
+        name: "SafeRunError",
+        report: expect.objectContaining({ code: "NETWORK_UNAVAILABLE" }),
+      });
+      expect(loadAccount).toHaveBeenCalledTimes(failures);
+      expect(fetchTimebounds).not.toHaveBeenCalled();
+      expect(submitTransaction).not.toHaveBeenCalled();
+    });
   });
 
   it("integrates bounded retries into scenario execution when accounts require funding", async () => {
