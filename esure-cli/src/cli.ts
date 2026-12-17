@@ -17,9 +17,11 @@ import { parseScenario } from "@esure/backend/src/scenario-loader.js";
 import { createScenarioRegistry } from "@esure/backend/src/scenarios.js";
 import { StellarTestnetGateway } from "@esure/backend/src/stellar-gateway.js";
 import { SafeRunError } from "@esure/backend/src/errors.js";
-import { validateRunReport } from "@esure/backend/src/report-schema.js";
+import { validateRunReport, RunReportValidationError } from "@esure/backend/src/report-schema.js";
+import { collectDoctorReport } from "./doctor.js";
+import { loadScenarioStdin } from "./scenario-input.js";
 import { parse as parseYaml, stringify as yamlStringify } from "yaml";
-import type { ValidatedScenario, LedgerExecution, LedgerExecutionOptions } from "@esure/backend/src/domain.js";
+import type { ValidatedScenario, LedgerExecution, LedgerExecutionOptions, RunReport } from "@esure/backend/src/domain.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Version resolution (#57)
@@ -71,8 +73,6 @@ const maxFilesPerDirectory = 100;
 
 interface CliOptions {
   output?: "human" | "json";
-  stdin?: boolean;
-  format?: string;
   help?: boolean;
   version?: boolean;
   search?: string;
@@ -85,6 +85,8 @@ interface CliOptions {
   overwrite?: boolean;
   ascii?: boolean;
   file?: string;
+  targetFormat?: "json" | "yaml";
+  outputFile?: string;
   failFast?: boolean;
 }
 
@@ -131,8 +133,8 @@ function statusMarker(status: string, m: Markers): string {
 // Help & version
 // ─────────────────────────────────────────────────────────────────────────────
 
-function showHelp(): void {
-  console.log(`
+const HELP_TEXT: Record<string, string> = {
+  list: `
 esure - Stellar Testnet scenario testing toolkit
 
 Usage:
@@ -150,7 +152,7 @@ Usage:
   esure run-suite <id|file> [<id|file>...]    Run multiple scenarios sequentially
   esure report validate <file>                Validate an archived run report offline
   esure completions <shell>                   Generate shell completions
-  esure doctor                               Diagnose the local installation
+  esure doctor                               Check Node, package, and lockfile setup
 
 Options:
   --output, -o <format>  Output format: human (default) or json
@@ -229,7 +231,7 @@ Commands:
   run                  Run one bundled scenario or file
   run-suite            Run bundled scenarios sequentially
   completions          Print bash or zsh completions
-  doctor               Check local prerequisites and Testnet connectivity
+  doctor               Check Node, package, and lockfile setup without reading secrets
 
 Use "esure <command> --help" for command-specific options and examples.
 Global options: --help, --version`);
@@ -389,15 +391,54 @@ function buildExecutionOptions(
       );
     };
   }
-  const content = await readFilePromises(absolutePath, "utf-8");
-  return parseScenario(content, format);
+  return execOptions;
 }
 
-  let format: ScenarioInputFormat;
-  if (filePath.endsWith(".json")) {
-    format = "json";
-  } else if (filePath.endsWith(".yaml") || filePath.endsWith(".yml")) {
-    format = "yaml";
+function buildRunReport(
+  scenario: ValidatedScenario,
+  execution: LedgerExecution,
+): {
+  scenarioId: string;
+  scenarioVersion: number;
+  status: "passed" | "failed";
+  steps: LedgerExecution["steps"];
+  assertions: LedgerExecution["assertions"];
+  summary: {
+    stepsPassed: number;
+    stepsFailed: number;
+    assertionsPassed: number;
+    assertionsFailed: number;
+  };
+} {
+  const passed =
+    execution.steps.every((s) => s.status === "passed") &&
+    execution.assertions.every((a) => a.status === "passed");
+  const stepsPassed = execution.steps.filter((s) => s.status === "passed").length;
+  const assertionsPassed = execution.assertions.filter((a) => a.status === "passed").length;
+  return {
+    scenarioId: scenario.id,
+    scenarioVersion: scenario.version,
+    status: passed ? "passed" : "failed",
+    steps: execution.steps,
+    assertions: execution.assertions,
+    summary: {
+      stepsPassed,
+      stepsFailed: execution.steps.length - stepsPassed,
+      assertionsPassed,
+      assertionsFailed: execution.assertions.length - assertionsPassed,
+    },
+  };
+}
+
+function renderValidationSuccess(scenario: ValidatedScenario, options: CliOptions): void {
+  if (options.output === "json") {
+    console.log(JSON.stringify({
+      valid: true,
+      scenarioId: scenario.id,
+      version: scenario.version,
+      schemaVersion: scenario.schemaVersion,
+      contentHash: scenario.contentHash,
+    }, null, 2));
   } else {
     const m = markers(options.ascii ?? false);
     console.log(`${m.pass} Scenario is valid`);
@@ -489,6 +530,41 @@ async function listCommand(options: CliOptions): Promise<number> {
 async function validateCommand(loadScenario: () => Promise<ValidatedScenario>, options: CliOptions): Promise<number> {
   try {
     const scenario = await loadScenario();
+    renderValidationSuccess(scenario, options);
+    return 0;
+  } catch (error) {
+    if (options.output === "json") {
+      console.error(JSON.stringify({ error: { message: error instanceof Error ? error.message : String(error) } }, null, 2));
+    } else {
+      console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return 1;
+  }
+}
+
+async function showCommand(scenarioId: string, options: CliOptions): Promise<number> {
+  try {
+    const registry = createScenarioRegistry();
+    const found = registry.find(scenarioId);
+    if (!found) {
+      throw new Error(`Bundled scenario "${scenarioId}" not found. Run "esure list" to see available scenarios.`);
+    }
+
+    const payload = {
+      id: found.id,
+      version: found.version,
+      name: found.name,
+      description: found.description,
+      contentHash: found.contentHash,
+      definition: {
+        schemaVersion: found.schemaVersion,
+        network: found.network,
+        accounts: found.accounts,
+        assets: found.assets,
+        steps: found.steps,
+        assertions: found.assertions,
+      },
+    };
 
     if (options.output === "json") {
       console.log(JSON.stringify(payload, null, 2));
@@ -536,7 +612,7 @@ async function formatCommand(inputPath: string, options: CliOptions): Promise<nu
     const { contentHash: _contentHash, ...definition } = await loadScenarioFile(inputPath);
     const formatted = options.targetFormat === "json"
       ? `${JSON.stringify(definition, null, 2)}\n`
-      : stringifyYaml(definition, { lineWidth: 0 });
+      : yamlStringify(definition, { lineWidth: 0 });
 
     if (Buffer.byteLength(formatted, "utf8") > SCENARIO_LIMITS.definitionBytes) {
       throw new ScenarioValidationError([
@@ -1670,37 +1746,22 @@ async function runSuiteCommand(
 // ─────────────────────────────────────────────────────────────────────────────
 
 async function doctorCommand(options: CliOptions): Promise<number> {
-  const checks: Array<{ label: string; ok: boolean; detail?: string }> = [];
-
-  const nodeVer = process.versions.node;
-  const major = parseInt(nodeVer.split(".")[0], 10);
-  checks.push({ label: "Node.js >= 20", ok: major >= 20, detail: `v${nodeVer}` });
-
-  let distOk = false;
-  try {
-    const url = import.meta.url;
-    if (url) {
-      const thisFile = fileURLToPath(url);
-      distOk = existsSync(thisFile);
-    }
-  } catch { distOk = false; }
-  checks.push({ label: "Compiled CLI artifact (dist/cli.js)", ok: distOk });
-
-  const backendOk = typeof createScenarioRegistry === "function";
-  checks.push({ label: "@esure/backend package", ok: backendOk });
-
-  const allOk = checks.every((c) => c.ok);
+  const report = await collectDoctorReport({});
+  const checks = report.checks;
+  const allOk = report.ok;
 
   if (options.output === "json") {
-    console.log(JSON.stringify({
-      ok: allOk,
-      checks: checks.map((c) => ({ label: c.label, ok: c.ok, ...(c.detail ? { detail: c.detail } : {}) })),
-    }, null, 2));
+    console.log(JSON.stringify({ ok: allOk, checks }, null, 2));
   } else {
     console.log("\nDoctor report:\n");
-    for (const c of checks) {
-      const icon = c.ok ? "✓" : "✗";
-      console.log(`  ${icon} ${c.label}${c.detail ? ` (${c.detail})` : ""}`);
+    for (const check of checks) {
+      const icon = check.ok ? "✓" : "✗";
+      console.log(`  ${icon} ${check.label}${check.detail ? ` (${check.detail})` : ""}`);
+    }
+    const hints = checks.filter((check) => !check.ok && check.hint);
+    if (hints.length > 0) {
+      console.log("\nRepair guidance:");
+      for (const check of hints) console.log(`  - ${check.label}: ${check.hint}`);
     }
     console.log(`\nResult: ${allOk ? "OK" : "Issues found"}`);
   }

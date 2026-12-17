@@ -1,75 +1,77 @@
 schemaVersion: 1
 id: path-payment-direct
 version: 1
+name: Direct path payment
+description: Direct XLM to USDC path payment with an empty path, verifying the recipient receives the destination amount.
 network: testnet
-
 accounts:
-  sender:
+  - id: sender
     generate: true
     fund: true
-  market-maker:
+  - id: market-maker
     generate: true
     fund: true
-  recipient:
+  - id: recipient
     generate: true
     fund: true
-  issuer:
+  - id: issuer
     generate: true
     fund: true
-
 assets:
-  xlm:
+  - id: xlm
     type: native
-  eur:
+  - id: eur
     type: issued
     code: EUR
     issuer: issuer
-  usdc:
+  - id: usdc
     type: issued
     code: USDC
     issuer: issuer
-
 steps:
-  - type: changeTrust
-    name: mm-trust-eur
+  - id: market-maker-trusts-eur
+    type: changeTrust
     account: market-maker
     asset: eur
-  - type: changeTrust
-    name: mm-trust-usdc
+    limit: "1000"
+  - id: market-maker-trusts-usdc
+    type: changeTrust
     account: market-maker
     asset: usdc
-  - type: changeTrust
-    name: recipient-trust-usdc
+    limit: "1000"
+  - id: recipient-trusts-usdc
+    type: changeTrust
     account: recipient
     asset: usdc
-  - type: payment
-    name: issuer-fund-mm-eur
+    limit: "1000"
+  - id: fund-market-maker-eur
+    type: payment
     from: issuer
     to: market-maker
     asset: eur
     amount: "1000"
-  - type: payment
-    name: issuer-fund-mm-usdc
+  - id: fund-market-maker-usdc
+    type: payment
     from: issuer
     to: market-maker
     asset: usdc
     amount: "1000"
-  - type: manageSellOffer
-    name: mm-offer-eur-for-xlm
+  - id: offer-eur-for-xlm
+    type: manageSellOffer
     account: market-maker
-    selling: eur
-    buying: xlm
+    sellingAsset: eur
+    buyingAsset: xlm
     amount: "1000"
     price: "1"
-  - type: manageSellOffer
-    name: mm-offer-usdc-for-eur
+  - id: offer-usdc-for-eur
+    type: manageSellOffer
     account: market-maker
-    selling: usdc
-    buying: eur
+    sellingAsset: usdc
+    buyingAsset: eur
     amount: "1000"
     price: "1"
-  - type: pathPaymentStrictReceive
-    name: pay-usdc-direct
+  - id: pay-usdc-direct
+    type: pathPaymentStrictReceive
     from: sender
     to: recipient
     sendAsset: xlm
@@ -77,7 +79,6 @@ steps:
     destAsset: usdc
     destAmount: "5"
     path: []
-
 assertions:
   - type: balanceEquals
     account: recipient

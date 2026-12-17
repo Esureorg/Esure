@@ -82,8 +82,15 @@ export class ApiError extends Error {
   }
 }
 
+/** Maximum accepted catalogue payload size (1 MiB) before parsing. */
+export const MAX_CATALOGUE_RESPONSE_BYTES = 1_048_576;
+/** Maximum accepted run payload size (2 MiB) before parsing. */
+export const MAX_RUN_RESPONSE_BYTES = 2_097_152;
+/** Maximum accepted report payload size (5 MiB), aligned with report downloads. */
+export const MAX_REPORT_RESPONSE_BYTES = 5_242_880;
+
 export async function listScenarios(signal?: AbortSignal): Promise<ScenarioSummary[]> {
-  const data = await request("/api/backend/api/v1/scenarios", { signal }, isScenarioList);
+  const data = await request("/api/backend/api/v1/scenarios", { signal }, isScenarioList, MAX_CATALOGUE_RESPONSE_BYTES, "catalogue");
   return data.items;
 }
 
@@ -96,26 +103,87 @@ export function startRun(scenarioId: string, scenarioVersion: number, idempotenc
     method: "POST",
     headers,
     body: JSON.stringify({ scenarioId, scenarioVersion, inputs: {} }),
-  }, isRunReport);
+  }, isRunReport, MAX_RUN_RESPONSE_BYTES, "run");
 }
 
 export function getRun(runId: string, signal?: AbortSignal): Promise<RunReport> {
-  return request(`/api/backend/api/v1/runs/${encodeURIComponent(runId)}`, { signal }, isRunReport);
+  return request(`/api/backend/api/v1/runs/${encodeURIComponent(runId)}`, { signal }, isRunReport, MAX_RUN_RESPONSE_BYTES, "run");
 }
 
 export function downloadReport(runId: string, signal?: AbortSignal): Promise<RunReport> {
-  return request(`/api/backend/api/v1/runs/${encodeURIComponent(runId)}/report`, { signal }, isRunReport);
+  return request(`/api/backend/api/v1/runs/${encodeURIComponent(runId)}/report`, { signal }, isRunReport, MAX_REPORT_RESPONSE_BYTES, "report");
 }
 
 const invalidResponseMessage = "The server returned an invalid response. Please try again.";
 
-async function request<T>(url: string, init: RequestInit | undefined, validate: (data: unknown) => data is T): Promise<T> {
+function oversizedResponseMessage(label: string, maxBytes: number): string {
+  const mib = maxBytes / (1024 * 1024);
+  const labelText = Number.isInteger(mib) ? `${mib} MiB` : `${mib.toFixed(1)} MiB`;
+  return `The ${label} response exceeded the ${labelText} limit. Please try again later.`;
+}
+
+async function readBoundedText(response: Response, maxBytes: number, label: string): Promise<string> {
+  const declared = response.headers.get("content-length");
+  if (declared !== null) {
+    const parsed = Number(declared);
+    if (Number.isFinite(parsed) && parsed > maxBytes) {
+      throw new ApiError(oversizedResponseMessage(label, maxBytes), "RESPONSE_TOO_LARGE", response.status);
+    }
+  }
+
+  if (!response.body) {
+    const text = await response.text();
+    if (new TextEncoder().encode(text).length > maxBytes) {
+      throw new ApiError(oversizedResponseMessage(label, maxBytes), "RESPONSE_TOO_LARGE", response.status);
+    }
+    return text;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new ApiError(oversizedResponseMessage(label, maxBytes), "RESPONSE_TOO_LARGE", response.status);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+async function readBoundedJson(response: Response, maxBytes: number, label: string): Promise<unknown> {
+  const text = await readBoundedText(response, maxBytes, label);
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new Error("INVALID_JSON");
+  }
+}
+
+async function request<T>(url: string, init: RequestInit | undefined, validate: (data: unknown) => data is T, maxBytes: number, label: string): Promise<T> {
   const response = await fetch(url, { ...init, headers: { accept: "application/json", ...init?.headers } });
   let data: unknown;
+  let parseFailed = false;
   try {
-    data = await response.json();
-  } catch {
-    if (response.ok) throw new ApiError(invalidResponseMessage, "INVALID_RESPONSE", response.status);
+    data = await readBoundedJson(response, maxBytes, label);
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    parseFailed = true;
     data = null;
   }
 
@@ -136,7 +204,7 @@ async function request<T>(url: string, init: RequestInit | undefined, validate: 
       response.status,
     );
   }
-  if (!validate(data)) throw new ApiError(invalidResponseMessage, "INVALID_RESPONSE", response.status);
+  if (parseFailed || !validate(data)) throw new ApiError(invalidResponseMessage, "INVALID_RESPONSE", response.status);
   return data;
 }
 
@@ -657,7 +725,7 @@ function isScenarioDetail(value: unknown): value is ScenarioDetail {
 }
 
 export function getScenario(scenarioId: string, signal?: AbortSignal): Promise<ScenarioDetail> {
-  return request(`/api/backend/api/v1/scenarios/${encodeURIComponent(scenarioId)}`, { signal }, isScenarioDetail);
+  return request(`/api/backend/api/v1/scenarios/${encodeURIComponent(scenarioId)}`, { signal }, isScenarioDetail, MAX_CATALOGUE_RESPONSE_BYTES, "catalogue");
 }
 
 export async function downloadScenarioDefinition(scenarioId: string, version: number, signal?: AbortSignal): Promise<string> {
