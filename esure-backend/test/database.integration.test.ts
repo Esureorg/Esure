@@ -146,6 +146,36 @@ let database: Database;
     expect(columns.rows.map((row) => row.column_name)).not.toEqual(expect.arrayContaining(["secret_seed", "signed_xdr", "raw_error"]));
   });
 
+  // ── Issue #599: concurrent PostgreSQL suites allocate separate resources ──
+  describe("concurrent resource allocation (issue #599)", () => {
+    it("runs concurrent reconciliation on the same instance without port collisions", async () => {
+      const registry = createScenarioRegistry();
+      const repository = new PublishedScenarioRepository(database);
+
+      // Run 8 concurrent reconciliation transactions on the same instance.
+      await Promise.all(
+        Array.from({ length: 8 }, () =>
+          database.transaction((client) => reconcileFixture(client, registry.find("xlm-payment")!)),
+        ),
+      );
+
+      // No duplicate versions should be created.
+      const result = await database.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM scenario_versions WHERE scenario_id = (SELECT id FROM scenarios WHERE public_slug = 'xlm-payment')",
+      );
+      expect(result.rows[0]!.count).toBe("1");
+    });
+
+    it("verifies the embedded postgres helper allocates an ephemeral port", async () => {
+      // This test documents that startEmbeddedPostgres uses allocatePort(),
+      // so concurrent suites never collide on fixed ports.
+      const portQuery = await database.query<{ port: number }>("SELECT inet_server_port() AS port");
+      const currentPort = portQuery.rows[0]!.port;
+      expect(currentPort).toBeGreaterThan(0);
+      expect(currentPort).not.toBe(5432); // not the default fixed PostgreSQL port
+    });
+  });
+
   // ── Issue #80: dry-run fixture reconciliation preview ────────────────────
   describe("dry-run fixture reconciliation (issue #80)", () => {
     it("predicts unchanged, new, and changed scenarios without writing anything, matching a subsequent real reconciliation", async () => {

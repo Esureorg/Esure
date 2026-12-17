@@ -1283,3 +1283,136 @@ describe("Dashboard favorite button accessible labels (#191)", () => {
     expect(screen.getByRole("button", { name: "Add XLM payment to favorites" })).toBeDefined();
   });
 });
+
+describe("Dashboard ARIA live region announcements for async error recovery (#610)", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    mockSearchParams = new URLSearchParams();
+    vi.spyOn(api, "listScenarios").mockResolvedValue(mockScenarios);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    mockSearchParams = new URLSearchParams();
+  });
+
+  it("announces catalogue recovery after a previous failure", async () => {
+    const listScenariosMock = vi.spyOn(api, "listScenarios");
+
+    // First render fails
+    listScenariosMock.mockRejectedValueOnce(new Error("Network Error"));
+    render(<Dashboard />);
+    await waitFor(() => {
+      expect(screen.getByText("Couldn't load scenarios")).toBeDefined();
+    });
+
+    // Live region should not announce recovery while still in error
+    const liveRegion = document.getElementById("run-live-region");
+    expect(liveRegion).not.toBeNull();
+
+    // Second render succeeds -> recovery announcement
+    listScenariosMock.mockResolvedValue(mockScenarios);
+    render(<Dashboard />);
+    await waitFor(() => {
+      expect(screen.getByText("XLM payment")).toBeDefined();
+    });
+
+    await waitFor(() => {
+      expect(liveRegion?.textContent).toContain("Catalogue recovered");
+    });
+  });
+
+  it("does not announce catalogue recovery when there was no prior failure", async () => {
+    vi.spyOn(api, "listScenarios").mockResolvedValue(mockScenarios);
+    const liveRegion = document.getElementById("run-live-region");
+
+    render(<Dashboard />);
+    await waitFor(() => {
+      expect(screen.getByText("XLM payment")).toBeDefined();
+    });
+
+    // No recovery announcement expected on a clean load
+    expect(liveRegion?.textContent).not.toContain("Catalogue recovered");
+  });
+
+  it("announces polling recovery after transient failures", async () => {
+    vi.useFakeTimers();
+    const getRunMock = vi.spyOn(api, "getRun")
+      .mockResolvedValueOnce({ ...mockRun, status: "running" })
+      .mockRejectedValueOnce(new Error("Network glitch 1"))
+      .mockRejectedValueOnce(new Error("Network glitch 2"))
+      .mockResolvedValueOnce({ ...mockRun, status: "passed" });
+
+    mockSearchParams = new URLSearchParams("?runId=run-123");
+    vi.spyOn(api, "listScenarios").mockResolvedValue([mockScenarios[0]]);
+
+    render(<Dashboard />);
+    await act(async () => { await Promise.resolve(); });
+
+    const liveRegion = document.getElementById("run-live-region");
+    expect(liveRegion).not.toBeNull();
+
+    // Wait for the failure to surface
+    await act(async () => { vi.advanceTimersByTime(1000); await Promise.resolve(); });
+    expect(getRunMock).toHaveBeenCalledTimes(2);
+
+    // Advance past retries to recovery
+    await act(async () => { vi.advanceTimersByTime(2000); await Promise.resolve(); });
+    expect(getRunMock).toHaveBeenCalledTimes(3);
+
+    await act(async () => { vi.advanceTimersByTime(2000); await Promise.resolve(); });
+    expect(getRunMock).toHaveBeenCalledTimes(4);
+
+    // Recovery announcement should appear
+    await waitFor(() => {
+      expect(liveRegion?.textContent).toContain("Run monitoring resumed");
+    });
+
+    vi.useRealTimers();
+  });
+
+  it("does not duplicate announcements for the same state", async () => {
+    vi.spyOn(api, "listScenarios").mockResolvedValue(mockScenarios);
+    const liveRegion = document.getElementById("run-live-region");
+
+    render(<Dashboard />);
+    await waitFor(() => {
+      expect(screen.getByText("XLM payment")).toBeDefined();
+    });
+
+    const firstAnnouncement = liveRegion?.textContent;
+    // Re-rendering with the same state should not produce a duplicate announcement
+    render(<Dashboard />);
+    await waitFor(() => {
+      expect(screen.getByText("XLM payment")).toBeDefined();
+    });
+
+    expect(liveRegion?.textContent).toBe(firstAnnouncement);
+  });
+
+  it("announces terminal run states", async () => {
+    const passedRun: RunReport = {
+      ...mockRun,
+      status: "passed",
+      completedAt: new Date().toISOString(),
+      steps: [{ id: "pay", type: "payment", status: "passed", message: "Payment succeeded." }],
+      assertions: [{ type: "balanceEquals", status: "passed", expected: "100", actual: "100", message: "Balance matches." }],
+      summary: { stepsPassed: 1, stepsFailed: 0, assertionsPassed: 1, assertionsFailed: 0 },
+    };
+
+    vi.spyOn(api, "getRun").mockResolvedValue(passedRun);
+    mockSearchParams = new URLSearchParams("?runId=run-123");
+    vi.spyOn(api, "listScenarios").mockResolvedValue([mockScenarios[0]]);
+
+    render(<Dashboard />);
+    await waitFor(() => {
+      expect(screen.getByText("run-123")).toBeDefined();
+    });
+
+    const liveRegion = document.getElementById("run-live-region");
+    await waitFor(() => {
+      expect(liveRegion?.textContent).toContain("Run passed");
+    });
+  });
+});
