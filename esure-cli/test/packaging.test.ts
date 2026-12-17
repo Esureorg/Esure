@@ -105,9 +105,97 @@ describe("Packaging and distribution smoke tests (#58)", () => {
         encoding: "utf-8",
         shell: true,
       });
-      expect(contents).toContain("package/dist/cli.js");
-      expect(contents).not.toContain("package/src/cli.ts");
-      expect(contents).not.toContain("package/test/cli.test.ts");
+      const lines = contents.split(/\r?\n/).filter(Boolean);
+
+      // Standard npm metadata files are always included by npm pack.
+      const npmMetadata = new Set([
+        "package/package.json",
+        "package/README.md",
+      ]);
+
+      // Allowlist: only compiled runtime files under package/dist/ may ship,
+      // plus standard npm metadata.
+      const distFiles = lines.filter((line) => line.startsWith("package/dist/"));
+      expect(distFiles.length).toBeGreaterThan(0);
+      expect(distFiles).toContain("package/dist/cli.js");
+
+      // Every entry must be either dist/ or npm metadata.
+      for (const line of lines) {
+        expect(
+          line.startsWith("package/dist/") || npmMetadata.has(line),
+          `Unexpected file in tarball: ${line}`,
+        ).toBe(true);
+      }
+
+      // No TypeScript source files may leak into the tarball.
+      expect(contents).not.toContain("package/src/");
+      expect(contents).not.toMatch(/package\/src\/.*\.ts$/);
+      
+      // No test files may leak into the tarball.
+      expect(contents).not.toContain("package/test/");
+      expect(contents).not.toMatch(/package\/test\/.*\.test\.ts$/);
+      
+      // No local logs, secrets, env files, git files, or workspace metadata may ship.
+      expect(contents).not.toMatch(/\.log/);
+      expect(contents).not.toMatch(/\.env/);
+      expect(contents).not.toMatch(/\.git/);
+      expect(contents).not.toMatch(/tsconfig/);
+      expect(contents).not.toMatch(/vitest/);
+      
+      // No secrets may be present in any file content within the tarball.
+      const contentLines = contents.split(/\r?\n/).filter(Boolean);
+      const allText = contentLines.join('');
+      expect(allText).not.toMatch(/password\s*:\s*['"].*['"]/i);
+      expect(allText).not.toMatch(/secret\s*=\s*['"].*['"]/i);
+      expect(allText).not.toMatch(/key\s*=\s*['"].*['"]/i);
+      expect(allText).not.toMatch(/token\s*=\s*['"].*['"]/i);
+      expect(allText).not.toMatch(/AUTH_.*/i);
+      expect(allText).not.toMatch(/API_KEY.*/i);
+
+      // No test files may leak into the tarball.
+      expect(contents).not.toContain("package/test/");
+      expect(contents).not.toMatch(/package\/test\/.*\.test\.ts$/);
+
+      // No local logs, secrets, env files, or workspace metadata may ship.
+      expect(contents).not.toMatch(/\.log/);
+      expect(contents).not.toMatch(/\.env/);
+      expect(contents).not.toMatch(/\.git/);
+      expect(contents).not.toMatch(/tsconfig/);
+      expect(contents).not.toMatch(/vitest/);
+    } finally {
+      try {
+        unlinkSync(resolve(__dirname, "..", tarball));
+      } catch {}
+    }
+  });
+
+  it("npm pack excludes non-runtime files even when present in the workspace", () => {
+    const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+    const tarball = execFileSync(npmCmd, ["pack"], {
+      cwd: resolve(__dirname, ".."),
+      encoding: "utf-8",
+      shell: true,
+    }).trim();
+    try {
+      const tarCmd = process.platform === "win32" ? "tar.exe" : "tar";
+      const contents = execFileSync(tarCmd, ["-tf", tarball], {
+        cwd: resolve(__dirname, ".."),
+        encoding: "utf-8",
+        shell: true,
+      });
+
+      // Standard npm metadata files are always included by npm pack.
+      const npmMetadata = new Set([
+        "package/package.json",
+        "package/README.md",
+      ]);
+
+      // Reject any file that is not a compiled runtime asset or npm metadata.
+      const nonRuntime = contents
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .filter((line) => !line.startsWith("package/dist/") && !npmMetadata.has(line));
+      expect(nonRuntime).toEqual([]);
     } finally {
       try {
         unlinkSync(resolve(__dirname, "..", tarball));
