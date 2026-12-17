@@ -383,8 +383,6 @@ function buildExecutionOptions(
   return parseScenario(content, format);
 }
 
-}
-
 function renderValidationError(error: unknown, options: CliOptions): void {
   if (options.output === "json") {
     const errorObj: { message: string; issues?: string[] } = {
