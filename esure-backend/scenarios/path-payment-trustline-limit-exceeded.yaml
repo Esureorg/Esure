@@ -95,3 +95,7 @@ assertions:
     account: recipient
     asset: usdc
     amount: "0"
+  - type: balanceEquals
+    account: market-maker
+    asset: usdc
+    amount: "1000"

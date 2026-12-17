@@ -170,7 +170,7 @@ export class StellarTestnetGateway implements LedgerGateway {
     private readonly friendbotUrl: string,
     options: StellarGatewayOptions = {},
   ) {
-    const maxConcurrentFriendbotRequests = options.maxConcurrentFriendbotRequests ?? DEFAULT_MAX_CONCURRENT_FRIENDBOT_REQUESTS;
+    const maxConcurrentFriendbotRequests = options.fundingConcurrency ?? options.maxConcurrentFriendbotRequests ?? DEFAULT_MAX_CONCURRENT_FRIENDBOT_REQUESTS;
     if (!Number.isInteger(maxConcurrentFriendbotRequests) || maxConcurrentFriendbotRequests < 1 || maxConcurrentFriendbotRequests > 50) {
       throw new Error("MAX_CONCURRENT_FRIENDBOT_REQUESTS must be an integer between 1 and 50");
     }
