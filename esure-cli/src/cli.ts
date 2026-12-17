@@ -131,8 +131,8 @@ function statusMarker(status: string, m: Markers): string {
 // Help & version
 // ─────────────────────────────────────────────────────────────────────────────
 
-function showHelp(): void {
-  console.log(`
+const HELP_TEXT: Record<string, string> = {
+  list: `
 esure - Stellar Testnet scenario testing toolkit
 
 Usage:
@@ -170,7 +170,8 @@ Options:
 
 Examples:
   esure list
-  esure list --search payment --sort id --output json`,
+  esure list --search payment --sort id --output json
+`,
   show: `Usage: esure show <scenario-id>
 
 Show a bundled scenario definition.
@@ -179,7 +180,8 @@ Options:
   --output <format>  Output format: human (default) or json
 
 Example:
-  esure show xlm-payment`,
+  esure show xlm-payment
+`,
   validate: `Usage: esure validate <file>
        esure validate --stdin --format <json|yaml>
 
@@ -194,19 +196,7 @@ Examples:
   esure validate ./my-scenario.yaml
   cat ./my-scenario.json | esure validate --stdin --format json
   esure validate-directory ./scenarios
-  esure schema scenario --output json
-  esure schema report
-  esure run xlm-payment
-  esure run ./my-scenario.yaml --output json
-  esure run xlm-payment --timeout-ms 30000
-  esure run-suite xlm-payment path-payment --fail-fast
-  esure run-suite ./suite/a.yaml ./suite/b.yaml --junit results.xml
-  esure completions bash | source
-  esure completions fish | source
-  esure completions powershell | Invoke-Expression
-
-Example:
-  esure doctor`,
+`,
 };
 
 function showHelp(command?: string): void {
@@ -393,20 +383,6 @@ function buildExecutionOptions(
   return parseScenario(content, format);
 }
 
-  let format: ScenarioInputFormat;
-  if (filePath.endsWith(".json")) {
-    format = "json";
-  } else if (filePath.endsWith(".yaml") || filePath.endsWith(".yml")) {
-    format = "yaml";
-  } else {
-    const m = markers(options.ascii ?? false);
-    console.log(`${m.pass} Scenario is valid`);
-    console.log(`  ID: ${scenario.id}`);
-    console.log(`  Version: ${scenario.version}`);
-    console.log(`  Name: ${scenario.name}`);
-    console.log(`  Schema: v${scenario.schemaVersion}`);
-    console.log(`  Hash: ${scenario.contentHash}`);
-  }
 }
 
 function renderValidationError(error: unknown, options: CliOptions): void {

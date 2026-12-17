@@ -1,0 +1,30 @@
+---
+title: Cannot output to /static
+---
+
+## Why This Error Occurred
+
+Either you pointed `distDir` at the `static` directory in your `next.config.js` or during
+`next export` you tried to export to the `static` directory.
+
+This is not allowed because `static` is served by Next.js at `/static`. Build output
+written there is reachable over HTTP, which exposes private artifacts such as the Server
+Actions encryption key.
+
+Any `distDir` that resolves to `static`, or to a directory inside it such as
+`static/build`, is rejected.
+
+## Possible Ways to Fix It
+
+Use a `distDir` outside of `static`, or export to a different folder:
+
+```js filename="next.config.js"
+module.exports = {
+  distDir: 'build',
+}
+```
+
+## Useful Links
+
+- [Static file serving docs](../pages/api-reference/file-conventions/public-folder.md)
+- [`distDir` configuration](../app/api-reference/config/next-config-js/distDir.md)
