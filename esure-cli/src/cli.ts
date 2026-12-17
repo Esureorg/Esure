@@ -478,22 +478,6 @@ function buildExecutionOptions(
   return parseScenario(content, format);
 }
 
-  let format: ScenarioInputFormat;
-  if (filePath.endsWith(".json")) {
-    format = "json";
-  } else if (filePath.endsWith(".yaml") || filePath.endsWith(".yml")) {
-    format = "yaml";
-  } else {
-    const m = markers(options.ascii ?? false);
-    console.log(`${m.pass} Scenario is valid`);
-    console.log(`  ID: ${scenario.id}`);
-    console.log(`  Version: ${scenario.version}`);
-    console.log(`  Name: ${scenario.name}`);
-    console.log(`  Schema: v${scenario.schemaVersion}`);
-    console.log(`  Hash: ${scenario.contentHash}`);
-  }
-}
-
 function renderValidationError(error: unknown, options: CliOptions): void {
   if (options.output === "json") {
     const errorObj: { message: string; issues?: string[] } = {
