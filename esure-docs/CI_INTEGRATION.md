@@ -467,6 +467,15 @@ try {
 - Transaction submission: ~5 seconds
 - Multiple scenarios: Run sequentially or use matrix strategy
 
+## Monorepo Repository Checks
+
+Before running builds or Testnet simulations in CI, Esure enforces two read-only integrity checks:
+
+- **Generated API types check (`npm run check:api-types` in `esure-backend`):**
+  Runs `node scripts/generate-api-types.mjs --check` to compare the generated TypeScript definitions against `esure-backend/src/generated/api-types.ts` without modifying any files. If drift is detected, CI fails with a line-level diff and instructs contributors to run `npm run generate:api-types`.
+- **Lockfile consistency check (`node scripts/check-lockfiles.mjs` at repo root):**
+  Verifies that `package.json` and `package-lock.json` stay synchronized across `esure-backend`, `esure-frontend`, and `esure-cli` (package name, version, and dependency specifiers). Any mismatch fails CI before installation or build steps mask it.
+
 ## Support
 
 For issues or questions:
