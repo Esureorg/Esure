@@ -400,3 +400,27 @@ All numeric amounts (balances, transaction values, fees) are represented as deci
 - ✗ Incorrect: `"amount": 100, "expected": 25.5`
 
 Decimal strings follow Stellar's stroop representation (at most 7 fractional digits).
+
+## Adding Stellar Error Interpretations
+
+Esure maps low-level Stellar Horizon and XDR transaction/operation result codes to developer-friendly explanations in `esure-backend/src/stellar-error-interpreter.ts`. When adding support for a new protocol error code, follow this repeatable workflow:
+
+### 1. Authoritative Code Lookup
+- Look up the exact canonical result code name (for example `tx_bad_seq`, `op_underfunded`, or `op_no_trust`) in the [Stellar Horizon Transaction Result Codes](https://developers.stellar.org/docs/data/horizon/api-reference/errors/result-codes/transactions) and [Operation Result Codes](https://developers.stellar.org/docs/data/horizon/api-reference/errors/result-codes/operations) references.
+- Confirm whether the code is transaction-level (`TRANSACTION_CODE_INTERPRETATIONS`) or operation-level (`OPERATION_CODE_INTERPRETATIONS`) and match the exact snake_case identifier emitted by Stellar Horizon on Testnet.
+
+### 2. Retryability Evidence
+- Set `retryable: true` only when re-submitting or refreshing transient state (such as sequence numbers, time bounds, or Testnet Friendbot funding) can resolve the failure without changing the scenario's fundamental authorization or structural validity.
+- Set `retryable: false` for deterministic validation, signature, or authorization errors (such as `tx_bad_auth`, `tx_missing_operation`, or invalid asset parameters) where blind retries will always fail.
+- Document the rationale in the `causes` array so callers know why the error is or is not retryable.
+
+### 3. Explanation and Suggestion Style
+- Keep `summary` concise (2–6 words, no trailing period) and `explanation` in plain English focused on what happened on Stellar Testnet.
+- Write `suggestions` as actionable, imperative steps scoped strictly to **Stellar Testnet** workflows (for example, funding via Friendbot or updating Testnet trustlines). Never reference Mainnet, real-value assets, or secret seeds.
+- Never include raw secret keys, account seeds, or sensitive tokens in `summary`, `explanation`, `causes`, or `suggestions`.
+
+### 4. Required Unit Coverage
+- Add or update unit tests in `esure-backend/test/` verifying:
+  - Direct lookup of the new transaction or operation code returns the expected `summary`, `retryable` flag, non-empty `causes`, and actionable `suggestions`.
+  - Combined transaction + operation failure formatting produces a clear human-readable message without exposing secrets.
+  - Unknown/unmapped fallback codes continue to degrade gracefully.
