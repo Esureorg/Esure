@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -25,6 +26,11 @@ import { embeddedPostgresAvailable, startEmbeddedPostgres, type EmbeddedPostgres
         await database.query(roles);
         await runMigrations(database);
         store = new PostgresRunStore(database, 60_000);
+        // Reconcile bundled scenarios so the published catalogue is populated
+        // before the "serves persisted run history" test posts a run by ID.
+        const registry = createScenarioRegistry();
+        const repository = new PublishedScenarioRepository(database);
+        await repository.reconcile(registry);
       },
     });
     database = context.database;
@@ -239,5 +245,6 @@ function databaseConfig(databaseUrl: string): AppConfig {
     runTimeoutMs: 5_000, stepTimeoutMs: 1_000, shutdownTimeoutMs: 30_000, maxConcurrentRuns: 2, metricsEnabled: false, maxConcurrentFriendbotRequests: 5, maxStoredRuns: 100, runRetentionMs: 60_000,
     rateLimitMax: 100, runRateLimitMax: 50, rateLimitWindowMs: 60_000, bodyLimitBytes: 16_384,
     persistenceMode: "published", runPersistenceEnabled: true, databaseUrl, databasePoolMax: 5, databaseConnectionTimeoutMs: 5_000, databaseQueryTimeoutMs: 5_000, databaseIdleTimeoutMs: 10_000,
+    idempotencyMaxEntries: 1_000, idempotencyRetentionMs: 86_400_000,
   };
 }

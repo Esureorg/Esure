@@ -1,0 +1,90 @@
+schemaVersion: 1
+id: offer-self-crossing
+version: 1
+name: Offer crossing and self-crossing exclusion
+description: Cross a market-maker sell offer from a different sender account, then attempt a path payment sourced from the offer owner itself and verify Stellar excludes an account's own offers from its trades.
+network: testnet
+accounts:
+  - id: issuer
+    generate: true
+    fund: true
+  - id: market-maker
+    generate: true
+    fund: true
+  - id: sender
+    generate: true
+    fund: true
+  - id: recipient
+    generate: true
+    fund: true
+assets:
+  - id: xlm
+    type: native
+  - id: eur
+    type: issued
+    code: EUR
+    issuer: issuer
+steps:
+  - id: market-maker-trusts-eur
+    type: changeTrust
+    account: market-maker
+    asset: eur
+    limit: "1000"
+  - id: recipient-trusts-eur
+    type: changeTrust
+    account: recipient
+    asset: eur
+    limit: "1000"
+  - id: issuer-funds-market-maker-eur
+    type: payment
+    from: issuer
+    to: market-maker
+    asset: eur
+    amount: "100"
+  - id: offer-eur-for-xlm
+    type: manageSellOffer
+    account: market-maker
+    sellingAsset: eur
+    buyingAsset: xlm
+    amount: "100"
+    price: "1"
+  - id: market-maker-crosses-own-offer
+    type: pathPaymentStrictReceive
+    from: market-maker
+    to: market-maker
+    sendAsset: xlm
+    sendMax: "10"
+    destAsset: eur
+    destAmount: "5"
+    path: []
+  - id: sender-crosses-market-maker-offer
+    type: pathPaymentStrictReceive
+    from: sender
+    to: recipient
+    sendAsset: xlm
+    sendMax: "10"
+    destAsset: eur
+    destAmount: "5"
+    path: []
+assertions:
+  - type: stepFailedWith
+    step: market-maker-crosses-own-offer
+    transactionCode: tx_failed
+    operationCodes:
+      - op_too_few_offers
+  - type: balanceEquals
+    account: market-maker
+    asset: eur
+    amount: "45"
+  - type: balanceEquals
+    account: recipient
+    asset: eur
+    amount: "5"
+  - type: balanceChangedBy
+    account: market-maker
+    asset: xlm
+    amount: "5"
+  - type: stepSucceeded
+    step: sender-crosses-market-maker-offer
+  - type: transactionConfirmed
+    step: sender-crosses-market-maker-offer

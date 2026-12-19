@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ScenarioDefinition } from "../src/domain.js";
-import { canonicalJson, contentHash, parseScenario, prepareScenario, ScenarioRegistry } from "../src/scenario-loader.js";
+import { canonicalJson, contentHash, deriveCategories, parseScenario, prepareScenario, ScenarioRegistry } from "../src/scenario-loader.js";
 import { SCENARIO_LIMITS, ScenarioValidationError } from "../src/scenario-schema.js";
 import { completeScenario } from "./fixtures.js";
 import { createScenarioRegistry } from "../src/scenarios.js";
@@ -103,7 +103,7 @@ assertions:
           steps: [{ id: "pay", type: "payment", from: "sender", to: "recipient", asset: "xlm", amount: "1" }],
           assertions: [{ type: "stepSucceeded", step: "pay" }],
         },
-        expectedHash: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        expectedHash: "sha256:9462c5a2f5c1a95e40d88d59ccb594bae22c506bd3fe4944566b1b8cc07adb93",
       },
       {
         label: "reordered object keys",
@@ -122,7 +122,7 @@ assertions:
           id: "golden-reordered",
           schemaVersion: 1,
         } as unknown as ScenarioDefinition,
-        expectedHash: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        expectedHash: "sha256:d41ce183da9f30cb220c0f11e747fd10a8115dd5072d685c9c0f872ff6458e4e",
       },
       {
         label: "decimal strings",
@@ -147,7 +147,7 @@ assertions:
             { type: "stepSucceeded", step: "pay-2" },
           ],
         },
-        expectedHash: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        expectedHash: "sha256:d4ba9a910ab5c01585d1e570b75adb23729bde4fc9c11ede8cfdf86c05a8f359",
       },
     ];
 
@@ -159,7 +159,7 @@ assertions:
     it("treats JSON and YAML encodings of the corpus as hash-equivalent", () => {
       for (const { definition, expectedHash } of corpus) {
         const fromJson = parseScenario(JSON.stringify(definition), "json");
-        expect(contentHash(fromJson)).toBe(expectedHash);
+        expect(fromJson.contentHash).toBe(expectedHash);
       }
     });
 
@@ -233,6 +233,112 @@ assertions:
     });
 
     expect(scenario?.steps.some((step) => step.type === "changeTrust" && step.account === "recipient" && step.asset === "usdc")).toBe(false);
+  });
+
+  it("accepts issuer-control steps and authorization assertions tied to the asset issuer", () => {
+    const definition: ScenarioDefinition = {
+      schemaVersion: 1,
+      id: "issuer-controls",
+      version: 1,
+      name: "Issuer controls",
+      description: "Exercises issuer flags, trustline authorization, and clawback.",
+      network: "testnet",
+      accounts: [
+        { id: "issuer", generate: true, fund: true },
+        { id: "holder", generate: true, fund: true },
+      ],
+      assets: [
+        { id: "xlm", type: "native" },
+        { id: "claw", type: "issued", code: "CLAW", issuer: "issuer" },
+      ],
+      steps: [
+        { id: "flags", type: "setIssuerFlags", account: "issuer", authRequired: true, clawbackEnabled: true },
+        { id: "trust", type: "changeTrust", account: "holder", asset: "claw", limit: "1000" },
+        { id: "authorize", type: "setTrustlineAuthorization", account: "issuer", holder: "holder", asset: "claw", authorized: true },
+        { id: "claw-back", type: "clawback", account: "issuer", from: "holder", asset: "claw", amount: "4" },
+      ],
+      assertions: [
+        { type: "trustlineAuthorized", account: "holder", asset: "claw", authorized: true },
+        { type: "balanceEquals", account: "holder", asset: "claw", amount: "6" },
+        { type: "stepSucceeded", step: "claw-back" },
+      ],
+    };
+    const prepared = prepareScenario(definition);
+    expect(prepared.contentHash).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(deriveCategories(prepared)).toEqual(["trust", "issuer-controls"]);
+  });
+
+  it.each([
+    ["setIssuerFlags without any flag", (value: ScenarioDefinition) => { const step = value.steps[0]!; if (step.type === "setIssuerFlags") { delete step.authRequired; delete step.clawbackEnabled; } }, "must set at least one issuer flag"],
+    ["setIssuerFlags by a non-issuer account", (value: ScenarioDefinition) => { const step = value.steps[0]!; if (step.type === "setIssuerFlags") step.account = "holder"; }, "must issue at least one declared asset"],
+    ["setTrustlineAuthorization by a non-issuer account", (value: ScenarioDefinition) => { const step = value.steps.find((s) => s.type === "setTrustlineAuthorization"); if (step?.type === "setTrustlineAuthorization") step.account = "holder"; }, "must be the issuer of asset claw"],
+    ["setTrustlineAuthorization with an unknown holder", (value: ScenarioDefinition) => { const step = value.steps.find((s) => s.type === "setTrustlineAuthorization"); if (step?.type === "setTrustlineAuthorization") step.holder = "nobody"; }, "references unknown holder nobody"],
+    ["clawback of native XLM", (value: ScenarioDefinition) => { const step = value.steps.find((s) => s.type === "clawback"); if (step?.type === "clawback") step.asset = "xlm"; }, "cannot claw back native XLM"],
+    ["clawback by a non-issuer account", (value: ScenarioDefinition) => { const step = value.steps.find((s) => s.type === "clawback"); if (step?.type === "clawback") step.account = "holder"; }, "must be the issuer of asset claw"],
+    ["trustlineAuthorized assertion against native XLM", (value: ScenarioDefinition) => { value.assertions[0] = { type: "trustlineAuthorized", account: "holder", asset: "xlm", authorized: true }; }, "cannot target native XLM"],
+    ["clawback amount beyond the stroop limit", (value: ScenarioDefinition) => { const step = value.steps.find((s) => s.type === "clawback"); if (step?.type === "clawback") step.amount = "999999999999"; }, "exceeds Stellar's signed 64-bit amount limit"],
+  ] as const)("rejects %s", (_label, mutate, expectedMessage) => {
+    const value = structuredClone({
+      schemaVersion: 1,
+      id: "issuer-controls",
+      version: 1,
+      name: "Issuer controls",
+      description: "Exercises issuer flags, trustline authorization, and clawback.",
+      network: "testnet" as const,
+      accounts: [
+        { id: "issuer", generate: true as const, fund: true },
+        { id: "holder", generate: true as const, fund: true },
+      ],
+      assets: [
+        { id: "xlm", type: "native" as const },
+        { id: "claw", type: "issued" as const, code: "CLAW", issuer: "issuer" },
+      ],
+      steps: [
+        { id: "flags", type: "setIssuerFlags" as const, account: "issuer", authRequired: true, clawbackEnabled: true },
+        { id: "trust", type: "changeTrust" as const, account: "holder", asset: "claw", limit: "1000" },
+        { id: "authorize", type: "setTrustlineAuthorization" as const, account: "issuer", holder: "holder", asset: "claw", authorized: true },
+        { id: "claw-back", type: "clawback" as const, account: "issuer", from: "holder", asset: "claw", amount: "4" },
+      ],
+      assertions: [
+        { type: "trustlineAuthorized" as const, account: "holder", asset: "claw", authorized: true },
+        { type: "balanceEquals" as const, account: "holder", asset: "claw", amount: "6" },
+        { type: "stepSucceeded" as const, step: "claw-back" },
+      ],
+    });
+    mutate(value);
+    try {
+      prepareScenario(value);
+      throw new Error("Expected the mutated issuer-control scenario to be rejected");
+    } catch (error) {
+      if (!(error instanceof ScenarioValidationError)) throw error;
+      expect(error.issues.some((issue) => issue.includes(expectedMessage))).toBe(true);
+    }
+  });
+
+  it("loads the bundled strict-send fixture that fails below destMin without moving issued balances", () => {
+    const scenario = createScenarioRegistry().find("path-payment-strict-send-below-dest-min");
+    expect(scenario).toBeDefined();
+    const strictSend = scenario!.steps.find((step) => step.type === "pathPaymentStrictSend");
+    expect(strictSend).toMatchObject({ sendAmount: "1", destMin: "5", path: ["eur"] });
+    expect(scenario!.assertions).toEqual(expect.arrayContaining([
+      { type: "stepFailedWith", step: "pay-usdc-below-dest-min", transactionCode: "tx_failed", operationCodes: ["op_under_dest_min"] },
+      { type: "balanceEquals", account: "recipient", asset: "usdc", amount: "0" },
+      { type: "balanceEquals", account: "market-maker", asset: "usdc", amount: "100" },
+      { type: "balanceEquals", account: "market-maker", asset: "eur", amount: "100" },
+    ]));
+  });
+
+  it("loads the bundled offer fixture that excludes an account's own offers from its path payments", () => {
+    const scenario = createScenarioRegistry().find("offer-self-crossing");
+    expect(scenario).toBeDefined();
+    const ownOfferCross = scenario!.steps.find((step) => step.id === "market-maker-crosses-own-offer");
+    expect(ownOfferCross).toMatchObject({ type: "pathPaymentStrictReceive", from: "market-maker", to: "market-maker", path: [] });
+    expect(scenario!.assertions).toEqual(expect.arrayContaining([
+      { type: "stepFailedWith", step: "market-maker-crosses-own-offer", transactionCode: "tx_failed", operationCodes: ["op_too_few_offers"] },
+      { type: "balanceEquals", account: "market-maker", asset: "eur", amount: "45" },
+      { type: "balanceEquals", account: "recipient", asset: "eur", amount: "5" },
+      { type: "balanceChangedBy", account: "market-maker", asset: "xlm", amount: "5" },
+    ]));
   });
 
   it("rejects unresolved or endpoint assets in path payment paths", () => {

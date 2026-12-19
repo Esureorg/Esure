@@ -61,6 +61,14 @@ npm run build
 node dist/cli.js run ./my-scenario.yaml --output json > report-after-reset.json
 ```
 
+## Retrying failed runs
+
+Transient backend or Horizon restarts do not require new accounts. Retry the same run after confirming the network is healthy:
+
+1. Confirm Testnet health through the Horizon health endpoint above.
+2. Resubmit the run with the same scenario definition and saved inputs.
+3. Compare the retried report with the failed one; only network-category errors should disappear.
+
 ## Preserving offline reports
 
 Esure reports are JSON documents and can be safely stored offline:

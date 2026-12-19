@@ -1,226 +1,160 @@
-import { describe, it, expect } from "vitest";
 import Ajv from "ajv";
-import { app } from "../src/app";
-import { openApi } from "../src/openapi";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { LedgerExecution, LedgerGateway, Scenario } from "../src/domain.js";
+import type { AppConfig } from "../src/config.js";
+import { buildApp, type AppInstance } from "../src/app.js";
+import { openApiDocument } from "../src/openapi.js";
+import { completeScenario } from "./fixtures.js";
 
-const ajv = new Ajv({ strict: false });
+const config: AppConfig = {
+  host: "127.0.0.1",
+  port: 3001,
+  logLevel: "silent",
+  horizonUrl: "https://horizon-testnet.stellar.org",
+  friendbotUrl: "https://friendbot.stellar.org",
+  runTimeoutMs: 5_000,
+  stepTimeoutMs: 1_000,
+  shutdownTimeoutMs: 30_000,
+  maxConcurrentRuns: 5,
+  metricsEnabled: false,
+  maxConcurrentFriendbotRequests: 5,
+  maxStoredRuns: 500,
+  runRetentionMs: 60_000,
+  rateLimitMax: 1_000,
+  runRateLimitMax: 500,
+  rateLimitWindowMs: 60_000,
+  bodyLimitBytes: 16_384,
+  persistenceMode: "disabled",
+  runPersistenceEnabled: false,
+  databasePoolMax: 5,
+  databaseConnectionTimeoutMs: 5_000,
+  databaseQueryTimeoutMs: 5_000,
+  databaseIdleTimeoutMs: 10_000,
+  idempotencyMaxEntries: 1_000,
+  idempotencyRetentionMs: 86_400_000,
+};
+
+const ledger: LedgerGateway = {
+  execute: vi.fn(async (_scenario: Scenario): Promise<LedgerExecution> => ({
+    steps: [{ id: "pay", type: "payment", status: "passed", message: "ok" }],
+    assertions: [{ type: "stepSucceeded", status: "passed", expected: true, actual: true, message: "ok" }],
+  })),
+};
+
+const apps: AppInstance[] = [];
+
+function createApp(): AppInstance {
+  const app = buildApp({ config, ledger });
+  apps.push(app);
+  return app;
+}
+
+afterEach(async () => {
+  await Promise.all(apps.splice(0).map((app) => app.close()));
+  vi.clearAllMocks();
+});
 
 describe("OpenAPI Contract Validation", () => {
-  const spec = openApi.spec();
-  const responses = spec.components?.schemas || {};
+  const ajv = new Ajv({ strict: false });
+  const spec = openApiDocument();
 
-  describe("GET /api/v1/scenarios", () => {
-    it("should return catalogue matching OpenAPI contract", async () => {
-      const result = await app.inject({
-        method: "GET",
-        url: "/api/v1/scenarios",
-      });
-
-      expect(result.statusCode).toBe(200);
-      const data = JSON.parse(result.body);
-
-      // Validate against schema
-      const schema = responses.ScenarioList || { type: "object" };
-      const valid = ajv.validate(schema, data);
-      expect(valid).toBe(true);
-
-      // Check required fields
-      expect(data).toHaveProperty("items");
-      expect(Array.isArray(data.items)).toBe(true);
-
-      if (data.items.length > 0) {
-        expect(data.items[0]).toHaveProperty("id");
-        expect(data.items[0]).toHaveProperty("version");
-        expect(typeof data.items[0].version).toBe("number");
-      }
-    });
+  it("publishes the documented scenario endpoints and canonical schema components", () => {
+    expect(spec.openapi).toBe("3.1.0");
+    for (const path of [
+      "/health",
+      "/ready",
+      "/api/v1/scenarios",
+      "/api/v1/scenarios/{scenarioId}",
+      "/api/v1/schemas/scenario-v1.json",
+      "/api/v1/schemas/run-report-v1.json",
+      "/api/v1/scenarios/validate",
+      "/api/v1/runs",
+      "/api/v1/runs/definitions",
+      "/api/v1/runs/{runId}",
+      "/api/v1/runs/{runId}/report",
+    ]) {
+      expect(spec.paths).toHaveProperty(path);
+    }
+    expect(spec.components.schemas).toHaveProperty("ScenarioV1");
+    expect(spec.components.schemas).toHaveProperty("RunReportV1");
+    expect(spec.components.schemas).toHaveProperty("CataloguedRunRequest");
   });
 
-  describe("POST /api/v1/scenarios/validate", () => {
-    it("should validate scenario and return matching contract", async () => {
-      const scenario = {
-        schemaVersion: 1,
-        id: "test",
-        version: 1,
-        name: "Test",
-        description: "Test scenario",
-        network: "testnet",
-        accounts: [{ id: "a1", generate: true, fund: true }],
-        assets: [{ id: "xlm", type: "native" }],
-        steps: [],
-        assertions: [],
-      };
-
-      const result = await app.inject({
-        method: "POST",
-        url: "/api/v1/scenarios/validate",
-        payload: scenario,
-      });
-
-      expect(result.statusCode).toBe(200);
-      const data = JSON.parse(result.body);
-
-      expect(data.valid).toBe(true);
-      expect(data.scenarioId).toBe("test");
-      expect(typeof data.contentHash).toBe("string");
+  it("embeds the issuer-control operations and authorization assertion in the scenario schema", () => {
+    const schema = spec.components.schemas.ScenarioV1;
+    // The schema is a live object — traverse it rather than stringifying to avoid
+    // const-type-erasure issues with JSON.stringify on TypeScript const assertions.
+    const schemaStr = JSON.stringify(schema, (_key, value) => {
+      // Stringify each const discriminator as a plain string so .toContain works.
+      if (value && typeof value === "object" && "const" in value) return { const: value.const };
+      return value as unknown;
     });
-
-    it("should reject invalid scenario with 400", async () => {
-      const invalid = {
-        schemaVersion: 1,
-        id: "test",
-        // Missing required fields
-      };
-
-      const result = await app.inject({
-        method: "POST",
-        url: "/api/v1/scenarios/validate",
-        payload: invalid,
-      });
-
-      expect(result.statusCode).toBe(400);
-      const data = JSON.parse(result.body);
-      expect(data.error).toBeTruthy();
-    });
+    for (const operation of ["pathPaymentStrictReceive", "pathPaymentStrictSend", "manageSellOffer", "setIssuerFlags", "setTrustlineAuthorization", "clawback"]) {
+      expect(schemaStr).toContain(operation);
+    }
+    expect(schemaStr).toContain("trustlineAuthorized");
   });
 
-  describe("POST /api/v1/runs", () => {
-    it("should create run and return matching contract", async () => {
-      const result = await app.inject({
-        method: "POST",
-        url: "/api/v1/runs",
-        payload: { scenarioId: "xlm-payment", inputs: {} },
-      });
-
-      expect([200, 201, 202]).toContain(result.statusCode);
-      const data = JSON.parse(result.body);
-
-      expect(data).toHaveProperty("id");
-      expect(data).toHaveProperty("status");
-      expect(data).toHaveProperty("createdAt");
-      expect(typeof data.createdAt).toBe("string");
-    });
+  it("returns a catalogue whose items satisfy the run-report-free summary contract", async () => {
+    const app = createApp();
+    const response = await app.inject({ method: "GET", url: "/api/v1/scenarios" });
+    expect(response.statusCode).toBe(200);
+    const data = response.json();
+    expect(Array.isArray(data.items)).toBe(true);
+    expect(data.items.length).toBeGreaterThan(0);
+    for (const item of data.items) {
+      expect(typeof item.id).toBe("string");
+      expect(typeof item.version).toBe("number");
+      expect(item.contentHash).toMatch(/^sha256:[a-f0-9]{64}$/);
+      expect(Array.isArray(item.categories)).toBe(true);
+    }
+    expect(ajv.validate({ type: "object", required: ["items"], properties: { items: { type: "array" } } }, data)).toBe(true);
   });
 
-  describe("GET /api/v1/runs/:runId", () => {
-    it("should return run state matching contract", async () => {
-      const createResult = await app.inject({
-        method: "POST",
-        url: "/api/v1/runs",
-        payload: { scenarioId: "xlm-payment", inputs: {} },
-      });
+  it("validates an inline scenario through the documented validate endpoint", async () => {
+    const app = createApp();
+    const valid = await app.inject({ method: "POST", url: "/api/v1/scenarios/validate", payload: completeScenario() });
+    expect(valid.statusCode).toBe(200);
+    expect(valid.json()).toMatchObject({ valid: true, scenarioId: "complete-scenario", schemaVersion: 1 });
+    expect(valid.json().contentHash).toMatch(/^sha256:[a-f0-9]{64}$/);
 
-      const runId = JSON.parse(createResult.body).id;
-
-      const result = await app.inject({
-        method: "GET",
-        url: `/api/v1/runs/${runId}`,
-      });
-
-      expect(result.statusCode).toBe(200);
-      const data = JSON.parse(result.body);
-
-      expect(data.id).toBe(runId);
-      expect(["requested", "validating", "running", "passed", "failed"]).toContain(data.status);
-    });
-
-    it("should return 404 for missing run", async () => {
-      const result = await app.inject({
-        method: "GET",
-        url: "/api/v1/runs/nonexistent",
-      });
-
-      expect(result.statusCode).toBe(404);
-    });
+    const invalid = await app.inject({ method: "POST", url: "/api/v1/scenarios/validate", payload: { schemaVersion: 1, id: "broken" } });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().error).toBeTruthy();
   });
 
-  describe("GET /api/v1/runs/:runId/report", () => {
-    it("should return report matching contract schema", async () => {
-      const createResult = await app.inject({
-        method: "POST",
-        url: "/api/v1/runs",
-        payload: { scenarioId: "xlm-payment", inputs: {} },
-      });
+  it("creates, reads, and downloads a run matching the documented response contract", async () => {
+    const app = createApp();
+    const created = await app.inject({ method: "POST", url: "/api/v1/runs", payload: { scenarioId: "xlm-payment", inputs: {} } });
+    expect(created.statusCode).toBe(202);
+    const runId = created.json().id as string;
+    expect(typeof runId).toBe("string");
+    expect(typeof created.json().createdAt).toBe("string");
 
-      const runId = JSON.parse(createResult.body).id;
-
-      const result = await app.inject({
-        method: "GET",
-        url: `/api/v1/runs/${runId}/report`,
-      });
-
-      expect([200, 202]).toContain(result.statusCode);
-      const data = JSON.parse(result.body);
-
-      expect(data).toHaveProperty("scenarioId");
-      expect(data).toHaveProperty("status");
-      expect(data).toHaveProperty("steps");
-      expect(Array.isArray(data.steps)).toBe(true);
-      expect(data).toHaveProperty("assertions");
-      expect(Array.isArray(data.assertions)).toBe(true);
+    await vi.waitFor(async () => {
+      const current = await app.inject({ method: "GET", url: `/api/v1/runs/${runId}` });
+      expect(current.json().status).toBe("passed");
     });
+
+    const read = await app.inject({ method: "GET", url: `/api/v1/runs/${runId}` });
+    expect(read.statusCode).toBe(200);
+    expect(read.json().id).toBe(runId);
+
+    const report = await app.inject({ method: "GET", url: `/api/v1/runs/${runId}/report` });
+    expect(report.statusCode).toBe(200);
+    expect(report.headers["content-disposition"]).toContain(`esure-run-${runId}.json`);
+    const data = report.json();
+    expect(data.scenarioId).toBe("xlm-payment");
+    expect(Array.isArray(data.steps)).toBe(true);
+    expect(Array.isArray(data.assertions)).toBe(true);
+    expect(data.summary).toMatchObject({ stepsPassed: expect.any(Number), stepsFailed: expect.any(Number), assertionsPassed: expect.any(Number), assertionsFailed: expect.any(Number) });
+    expect(ajv.validate(spec.components.schemas.RunReportV1, data)).toBe(true);
   });
 
-  describe("Error Responses", () => {
-    it("should return 409 for duplicate scenario ID", async () => {
-      const scenario = {
-        schemaVersion: 1,
-        id: "duplicate-test",
-        version: 1,
-        name: "Test",
-        description: "Test",
-        network: "testnet",
-        accounts: [{ id: "a", generate: true, fund: true }],
-        assets: [{ id: "xlm", type: "native" }],
-        steps: [],
-        assertions: [],
-      };
-
-      await app.inject({
-        method: "POST",
-        url: "/api/v1/scenarios/validate",
-        payload: scenario,
-      });
-
-      const result = await app.inject({
-        method: "POST",
-        url: "/api/v1/scenarios/validate",
-        payload: scenario,
-      });
-
-      expect([409, 400]).toContain(result.statusCode);
-    });
-
-    it("should validate decimal fields as strings", async () => {
-      const scenario = {
-        schemaVersion: 1,
-        id: "decimal-test",
-        version: 1,
-        name: "Decimal Test",
-        description: "Test",
-        network: "testnet",
-        accounts: [{ id: "a", generate: true, fund: true }],
-        assets: [{ id: "xlm", type: "native" }],
-        steps: [
-          {
-            id: "pay",
-            type: "payment",
-            from: "a",
-            to: "a",
-            asset: "xlm",
-            amount: "123.4567890", // 7 decimals max
-          },
-        ],
-        assertions: [],
-      };
-
-      const result = await app.inject({
-        method: "POST",
-        url: "/api/v1/scenarios/validate",
-        payload: scenario,
-      });
-
-      expect(result.statusCode).toBe(200);
-    });
+  it("returns the documented not-found envelope for an unknown run", async () => {
+    const app = createApp();
+    const response = await app.inject({ method: "GET", url: "/api/v1/runs/00000000-0000-4000-8000-000000000000" });
+    expect(response.statusCode).toBe(404);
+    expect(response.json().error.code).toBe("RUN_NOT_FOUND");
   });
 });

@@ -33,7 +33,7 @@ take longer than subsequent requests.
 
 ## Capabilities
 
-- **12 Bundled Scenarios**: XLM payments, issued assets, trustlines, expected failures, multi-op transactions (Testnet only)
+- **32 Bundled Scenarios**: XLM payments, issued assets, trustlines, path payments, issuer controls, expected failures, multi-op transactions (Testnet only)
 - **Developer-Friendly Errors**: Plain-English explanations for 30+ Stellar error codes with causes and fix suggestions
 - **Command-Line Interface**: Run scenarios from terminal or CI pipelines (run from source; not yet published to npm)
 - **CI/CD Integration**: First-class GitHub Actions, GitLab CI, and CircleCI support
@@ -68,24 +68,44 @@ Unlike Stellar Lab, which requires manual step-through and copy/paste workflow, 
 
 ## Bundled scenarios
 
-Esure includes 12 bundled scenarios for Testnet integration testing. Each
-scenario ID links to its definition file under
-[`esure-backend/scenarios`](esure-backend/scenarios):
+Esure includes 32 bundled scenarios for Testnet integration testing. Each
+scenario ID links to its definition file under the
+`esure-backend/scenarios` directory:
 
 | Scenario | Purpose | Expected result |
 | --- | --- | --- |
-| [`xlm-payment`](esure-backend/scenarios/xlm-payment.json) | Fund two accounts, transfer 5 XLM, verify balance change | Pass |
-| [`issued-asset-payment`](esure-backend/scenarios/issued-asset-payment.json) | Create TESTUSD trustline, issue 100 TESTUSD, verify balance | Pass |
-| [`missing-trustline`](esure-backend/scenarios/missing-trustline.json) | Attempt issued-asset payment without recipient trustline | Controlled `op_no_trust` failure |
-| [`insufficient-xlm-balance`](esure-backend/scenarios/insufficient-xlm-balance.json) | Attempt to send more XLM than available in account | Controlled `op_underfunded` failure |
-| [`unfunded-destination`](esure-backend/scenarios/unfunded-destination.json) | Pay a generated destination that has not been funded or created on the ledger | Controlled `tx_failed/op_no_destination` failure |
-| [`payment-with-memo`](esure-backend/scenarios/payment-with-memo.json) | Send XLM with a text memo and verify it on the confirmed transaction | Pass |
-| [`multi-operation-transaction`](esure-backend/scenarios/multi-operation-transaction.json) | Execute trustline + payment atomically in single tx | Pass |
-| [`trustline-limit-exceeded`](esure-backend/scenarios/trustline-limit-exceeded.json) | Attempt payment exceeding trustline limit | Controlled `op_line_full` failure |
-| [`trustline-limit-exact`](esure-backend/scenarios/trustline-limit-exact.json) | Pay exactly the fractional trustline limit and verify the final balance | Pass |
-| [`trustline-already-exists`](esure-backend/scenarios/trustline-already-exists.json) | Multiple payments using existing trustline | Pass |
-| [`basic-payment-with-checks`](esure-backend/scenarios/basic-payment-with-checks.json) | Send XLM and verify both accounts exist after transaction | Pass |
-| [`minimum-xlm-payment`](esure-backend/scenarios/minimum-xlm-payment.json) | Send minimum viable XLM amount (1 stroop = 0.0000001 XLM) | Pass |
+| `xlm-payment` | Fund two accounts, transfer 5 XLM, verify balance change | Pass |
+| `issued-asset-payment` | Create TESTUSD trustline, issue 100 TESTUSD, verify balance | Pass |
+| `issued-asset-holder-transfer` | Issue 100 TESTUSD to a sender, transfer 40 to a holder | Pass |
+| `issued-asset-partial-redemption-transfer` | Redeem 30 TESTUSD then transfer 20; holders end at 50 and 20 | Pass |
+| `missing-trustline` | Attempt issued-asset payment without recipient trustline | Controlled `op_no_trust` failure |
+| `sender-missing-trustline` | Issuer-free sender without a trustline sends issued asset | Controlled `op_src_no_trust` failure |
+| `insufficient-xlm-balance` | Attempt to send more XLM than available in account | Controlled `op_underfunded` failure |
+| `unfunded-destination` | Pay a generated destination that has not been funded | Controlled `tx_failed/op_no_destination` failure |
+| `payment-with-memo` | Send XLM with a text memo and verify it on the confirmed transaction | Pass |
+| `text-memo-28-byte-boundary` | Send XLM with a memo at the exact 28-byte UTF-8 limit and verify it | Pass |
+| `multi-operation-transaction` | Execute trustline + payment atomically in single tx | Pass |
+| `trustline-limit-exceeded` | Attempt payment exceeding trustline limit | Controlled `op_line_full` failure |
+| `trustline-limit-exact` | Pay exactly the fractional trustline limit and verify the final balance | Pass |
+| `trustline-balance-reduction` | Lower a trustline limit below its balance | Controlled `op_invalid_limit` failure |
+| `trustline-already-exists` | Multiple payments using existing trustline | Pass |
+| `trustline-removal` | Remove a zero-balance trustline | Pass; trustline absent afterwards |
+| `trustlines-without-selling-balance` | Place offers without prior issued-asset balance | Pass |
+| `basic-payment-with-checks` | Send XLM and verify both accounts exist | Pass |
+| `minimum-xlm-payment` | Send minimum viable XLM (1 stroop) | Pass |
+| `minimum-issued-asset-payment` | Transfer the smallest issued-asset unit | Pass; exact stroop balance |
+| `account-missing` | Expect an unfunded account absent from the ledger | Pass |
+| `same-code-different-issuers` | Show asset identity is issuer-specific | Pass; balances stay separate |
+| `recovery-after-expected-failure` | Continue past an expected `op_no_trust` failure | Pass |
+| `path-payment` | XLM→EUR→USDC strict-receive with isolated liquidity | Pass |
+| `path-payment-direct` | XLM→USDC direct single-offer strict-receive | Pass; recipient gets exactly 5 USDC |
+| `path-payment-no-liquidity` | Path payment with no offers or funded issuer | Controlled `op_no_issuer` failure; recipient unchanged |
+| `path-payment-sendmax-exceeded` | Strict-receive with sendMax below required source amount | Controlled `op_too_few_offers` failure; balances unchanged |
+| `path-payment-strict-send-below-dest-min` | Strict-send whose route output is below destMin | Controlled `op_under_dest_min` failure; balances unchanged |
+| `path-payment-trustline-limit-exceeded` | Path payment exceeding destination trustline capacity | Controlled `op_line_full` failure; destination unchanged |
+| `path-payment-missing-trustline` | Path payment to a destination lacking the asset trustline | Controlled `op_no_trust` failure |
+| `offer-self-crossing` | Cross another account's offer; then attempt to cross own offer | Own-offer cross fails `op_too_few_offers`; external cross succeeds |
+| `authorized-trustline-clawback` | Issuer authorization, clawback, and trustline revocation | Controlled `op_not_authorized` / `op_src_not_authorized`; holder ends at 6 CLAW |
 
 Each run generates fresh Testnet accounts, so repeated executions remain
 isolated from previous runs. See [SCENARIOS.md](esure-docs/SCENARIOS.md) for

@@ -1,69 +1,61 @@
-# Path payment with no available liquidity
-#
-# This fixture is the negative counterpart to `path-payment.yaml`. It sets up
-# the same shape of accounts and assets (native XLM plus freshly generated
-# issued EUR and USDC) but deliberately never places any offers on the
-# orderbook. A `pathPaymentStrictReceive` that requires an EUR -> USDC hop
-# therefore has no liquidity to consume and must fail without moving funds.
-#
-# Testnet only. All amounts are bounded.
-
+schemaVersion: 1
+id: path-payment-no-liquidity
+version: 1
+name: Path payment with no available liquidity
+description: Request a path payment whose intermediate asset is issued by a generated account that was never funded, so the route has no issuer and no offers and the operation fails with op_no_issuer while the recipient balance stays unchanged.
 network: testnet
-
 accounts:
-  - name: sender
-    generated: true
-    funded: true
-  - name: recipient
-    generated: true
-    funded: true
-  - name: issuer
-    generated: true
-    funded: true
-
+  - id: sender
+    generate: true
+    fund: true
+  - id: recipient
+    generate: true
+    fund: true
+  - id: issuer
+    generate: true
+    fund: true
+  - id: ghost-issuer
+    generate: true
+    fund: false
 assets:
-  - code: EUR
+  - id: xlm
+    type: native
+  - id: eur
+    type: issued
+    code: EUR
+    issuer: ghost-issuer
+  - id: usdc
+    type: issued
+    code: USDC
     issuer: issuer
-    generated: true
-  - code: USDC
-    issuer: issuer
-    generated: true
-
 steps:
-  # Recipient needs a USDC trustline so the destination asset is valid. The
-  # issuer is the source of both issued assets; no offers are created.
-  - name: recipient-trust-usdc
+  - id: recipient-trusts-usdc
     type: changeTrust
     account: recipient
-    asset: USDC
+    asset: usdc
     limit: "1000"
-
-  # Attempt to deliver 5 USDC to the recipient by sending at most 10 XLM
-  # through an EUR hop. With no offers on the orderbook there is no path and
-  # the operation must fail with `op_no_issuer`.
-  - name: path-payment-no-liquidity
+  - id: pay-usdc-without-liquidity
     type: pathPaymentStrictReceive
-    account: sender
-    sendAsset: native
+    from: sender
+    to: recipient
+    sendAsset: xlm
     sendMax: "10"
-    destination: recipient
-    destAsset: USDC
+    destAsset: usdc
     destAmount: "5"
     path:
-      - EUR
-
+      - eur
 assertions:
   - type: stepSucceeded
-    step: recipient-trust-usdc
-
+    step: recipient-trusts-usdc
   - type: stepFailedWith
-    step: path-payment-no-liquidity
+    step: pay-usdc-without-liquidity
     transactionCode: tx_failed
     operationCodes:
       - op_no_issuer
-
-  # The recipient balance must be unchanged: nothing was delivered.
   - type: balanceEquals
     account: recipient
-    asset: USDC
+    asset: usdc
     amount: "0"
+  - type: trustlineExists
+    account: recipient
+    asset: usdc

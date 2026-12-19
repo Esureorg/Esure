@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildApp } from "../src/app.js";
-import { closeAfterDrain, type AppInstance } from "../src/app.js";
-import type { LedgerExecution, LedgerExecutionOptions, LedgerGateway, Scenario } from "../src/domain.js";
+import { buildApp, closeAfterDrain, type AppInstance } from "../src/app.js";
+import type { LedgerExecution, LedgerGateway, Scenario } from "../src/domain.js";
 import type { AppConfig } from "../src/config.js";
 import { SafeRunError } from "../src/errors.js";
 import { DatabaseUnavailableError } from "../src/database.js";
-import type { RunLifecycleLog } from "../src/run-service.js";
+import { RunService, type RunLifecycleLog } from "../src/run-service.js";
+import { InMemoryRunStore } from "../src/run-store.js";
+import { createScenarioRegistry } from "../src/scenarios.js";
 import { completeScenario } from "./fixtures.js";
 
 const config: AppConfig = {
@@ -18,6 +19,7 @@ const config: AppConfig = {
   stepTimeoutMs: 1_000,
   shutdownTimeoutMs: 30_000,
   maxConcurrentRuns: 2,
+  metricsEnabled: false,
   maxConcurrentFriendbotRequests: 5,
   maxStoredRuns: 100,
   runRetentionMs: 60_000,
@@ -671,7 +673,7 @@ describe("graceful shutdown", () => {
       const pendingDrain = new Promise<void>(() => {});
       const persistenceClose = vi.fn(async () => {});
       const app = {
-        runs: { drain: () => pendingDrain },
+        runs: { drain: () => pendingDrain, cancelActive: vi.fn() },
         close: async () => { await persistenceClose(); },
       };
       const closing = closeAfterDrain(app, 100);
@@ -687,7 +689,7 @@ describe("graceful shutdown", () => {
   });
 });
 
-describe("idempotency store — capacity and expiry via injected clock", () => {
+describe("idempotency store ï¿½ capacity and expiry via injected clock", () => {
   it("rejects new keys once idempotencyMaxEntries is reached", async () => {
     const app = createApp({
       config: { ...config, idempotencyMaxEntries: 1, idempotencyRetentionMs: 86_400_000 },
@@ -732,7 +734,7 @@ describe("idempotency store — capacity and expiry via injected clock", () => {
     // Advance clock past the retention window so the entry expires.
     now = 1_001;
 
-    // The same key should now be treated as a new entry — the slot is free.
+    // The same key should now be treated as a new entry ï¿½ the slot is free.
     const second = await app.inject({
       method: "POST",
       url: "/api/v1/runs",

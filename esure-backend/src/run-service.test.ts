@@ -430,16 +430,25 @@ class FailingRunStore implements RunStore {
   }
 
   create(record: RunRecord): void {
-    if (this.failAt === "create") throw this.error;
+    if (this.failAt === "create") {
+      if (!this.#failedOnce) { this.#failedOnce = true; throw this.error; }
+    }
     this.inner.create(record);
   }
+  #failedOnce = false;
 
   get(id: string): RunRecord | undefined {
     return this.inner.get(id);
   }
 
-  update(id: string, patch: Partial<RunRecord>): void {
-    const isProgress = patch.steps !== undefined || patch.assertions !== undefined;
+  async update(id: string, patch: Partial<RunRecord>): Promise<RunRecord> {
+    // "progress" updates are mid-run flushes that set steps/assertions WITHOUT
+    // setting a terminal status.  Final updates (passed/failed) always include
+    // a status field, so they must not be treated as progress updates even when
+    // they also carry steps/assertions.
+    const isProgress =
+      (patch.steps !== undefined || patch.assertions !== undefined) &&
+      patch.status === undefined;
     const isFinalSuccess = patch.status === "passed";
     const isFinalFailure = patch.status === "failed";
 
@@ -447,7 +456,7 @@ class FailingRunStore implements RunStore {
     if (this.failAt === "finalSuccess" && isFinalSuccess) throw this.error;
     if (this.failAt === "finalFailure" && isFinalFailure) throw this.error;
 
-    this.inner.update(id, patch);
+    return this.inner.update(id, patch);
   }
 }
 

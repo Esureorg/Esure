@@ -1,5 +1,7 @@
 import {
   Asset,
+  AuthClawbackEnabledFlag,
+  AuthRequiredFlag,
   BASE_FEE,
   Horizon,
   Keypair,
@@ -277,6 +279,33 @@ export class StellarTestnetGateway implements LedgerGateway {
       })]);
       return transactionStep(definition.id, definition.type, response);
     }
+    if (definition.type === "setIssuerFlags") {
+      let setMask = 0;
+      let clearMask = 0;
+      if (definition.authRequired !== undefined) (definition.authRequired ? (setMask |= AuthRequiredFlag) : (clearMask |= AuthRequiredFlag));
+      if (definition.clawbackEnabled !== undefined) (definition.clawbackEnabled ? (setMask |= AuthClawbackEnabledFlag) : (clearMask |= AuthClawbackEnabledFlag));
+      const response = await this.submit(required(accounts, definition.account), [Operation.setOptions({
+        ...(setMask && { setFlags: setMask }),
+        ...(clearMask && { clearFlags: clearMask }),
+      })]);
+      return transactionStep(definition.id, definition.type, response);
+    }
+    if (definition.type === "setTrustlineAuthorization") {
+      const response = await this.submit(required(accounts, definition.account), [Operation.setTrustLineFlags({
+        trustor: required(accounts, definition.holder).publicKey(),
+        asset: required(assets, definition.asset),
+        flags: { authorized: definition.authorized },
+      })]);
+      return transactionStep(definition.id, definition.type, response);
+    }
+    if (definition.type === "clawback") {
+      const response = await this.submit(required(accounts, definition.account), [Operation.clawback({
+        from: required(accounts, definition.from).publicKey(),
+        asset: required(assets, definition.asset),
+        amount: definition.amount,
+      })]);
+      return transactionStep(definition.id, definition.type, response);
+    }
 
     const path = definition.path.map((assetId) => required(assets, assetId));
     const operation = definition.type === "pathPaymentStrictReceive"
@@ -369,6 +398,13 @@ export class StellarTestnetGateway implements LedgerGateway {
         }
         return comparison(definition.type, canonicalDecimal(definition.limit), canonicalDecimal(actual), `Trustline limit for ${definition.account}/${definition.asset} matched ${canonicalDecimal(definition.limit)}.`);
       }
+      case "trustlineAuthorized": {
+        const actual = await executeBounded(`assert-${definition.type}`, options, async () => this.trustlineAuthorization(required(accounts, definition.account).publicKey(), required(assets, definition.asset)));
+        if (actual === null) {
+          return { type: definition.type, status: "failed", expected: definition.authorized, actual: null, message: `Trustline ${definition.account}/${definition.asset} does not exist; expected authorization ${definition.authorized}.` };
+        }
+        return comparison(definition.type, definition.authorized, actual, `Trustline ${definition.account}/${definition.asset} authorization matched ${definition.authorized}.`);
+      }
       case "feeAwareNativeBalanceDelta": {
         const before = required(initialBalances, balanceKey(definition.account, definition.asset));
         const after = await this.readBalanceOrZero(required(accounts, definition.account).publicKey(), required(assets, definition.asset), options, `assert-${definition.type}`);
@@ -409,7 +445,7 @@ export class StellarTestnetGateway implements LedgerGateway {
   ): Promise<void> {
     const controller = new AbortController();
     const fundingSignal = AbortSignal.any([signal, controller.signal]);
-    const concurrency = this.#options.maxConcurrentFriendbotRequests ?? DEFAULT_MAX_CONCURRENT_FRIENDBOT_REQUESTS;
+    const concurrency = this.#options.fundingConcurrency ?? this.#options.maxConcurrentFriendbotRequests ?? DEFAULT_MAX_CONCURRENT_FRIENDBOT_REQUESTS;
     let nextAccount = 0;
     let firstError: unknown;
     let failed = false;
@@ -519,7 +555,10 @@ export class StellarTestnetGateway implements LedgerGateway {
     ReturnType<typeof Operation.changeTrust> |
     ReturnType<typeof Operation.manageSellOffer> |
     ReturnType<typeof Operation.pathPaymentStrictReceive> |
-    ReturnType<typeof Operation.pathPaymentStrictSend>
+    ReturnType<typeof Operation.pathPaymentStrictSend> |
+    ReturnType<typeof Operation.setOptions> |
+    ReturnType<typeof Operation.setTrustLineFlags> |
+    ReturnType<typeof Operation.clawback>
   >, memo?: string) {
     const account = await this.withHorizonRetry(() => this.#server.loadAccount(source.publicKey()), "account loading");
     const timebounds = await this.withHorizonRetry(() => this.#server.fetchTimebounds(60), "transaction submission");
@@ -573,6 +612,20 @@ export class StellarTestnetGateway implements LedgerGateway {
       const found = account.balances.find((balance) => "asset_code" in balance && balance.asset_code === asset.getCode() && "asset_issuer" in balance && balance.asset_issuer === asset.getIssuer());
       if (!found || !("limit" in found)) return null;
       return (found as { limit: string }).limit;
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+  }
+
+  /** Returns the trustline authorization state as a boolean, or null when the trustline (or account) does not exist. */
+  private async trustlineAuthorization(publicKey: string, asset: Asset): Promise<boolean | null> {
+    try {
+      const account = await this.withHorizonRetry(() => this.#server.loadAccount(publicKey), "account loading");
+      const found = account.balances.find((balance) => "asset_code" in balance && balance.asset_code === asset.getCode() && "asset_issuer" in balance && balance.asset_issuer === asset.getIssuer());
+      if (!found) return null;
+      const record = found as Record<string, unknown>;
+      return record.authorized === undefined ? true : record.authorized === true;
     } catch (error) {
       if (isNotFound(error)) return null;
       throw error;

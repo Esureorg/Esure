@@ -1,204 +1,93 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { Database } from "../src/database.js";
-import type { ValidatedScenario } from "../src/domain.js";
+import { describe, expect, it } from "vitest";
+import { stringify as stringifyYaml } from "yaml";
+import type { ScenarioDefinition } from "../src/domain.js";
+import { canonicalJson, contentHash, parseScenario, prepareScenario } from "../src/scenario-loader.js";
 import { validateScenarioDefinition } from "../src/scenario-schema.js";
-import { YAML } from "js-yaml";
+import { createScenarioRegistry } from "../src/scenarios.js";
 
-describe("Export Round-Trip Tests (Issue #116)", () => {
-  let db: Database;
+/**
+ * Export round-trip coverage (issue #116): a canonical definition must survive
+ * JSON and YAML serialization without changing its validated shape or content
+ * hash, and the recomputed hash of a re-parsed export must match the original.
+ * These checks are pure: they exercise the same validation and canonicalization
+ * path the published catalogue export endpoint uses.
+ */
 
-  beforeEach(async () => {
-    db = new Database(":memory:");
-    await db.init();
+function versionedDefinition(): ScenarioDefinition {
+  return {
+    schemaVersion: 1,
+    id: "export-round-trip",
+    version: 3,
+    name: "Export round trip",
+    description: "Verify canonical exports re-validate to the same content hash.",
+    network: "testnet",
+    accounts: [
+      { id: "issuer", generate: true, fund: true },
+      { id: "recipient", generate: true, fund: true },
+    ],
+    assets: [
+      { id: "xlm", type: "native" },
+      { id: "test", type: "issued", code: "TEST", issuer: "issuer" },
+    ],
+    steps: [
+      { id: "create-trustline", type: "changeTrust", account: "recipient", asset: "test", limit: "1000" },
+      { id: "pay", type: "payment", from: "issuer", to: "recipient", asset: "test", amount: "25.5" },
+    ],
+    assertions: [
+      { type: "trustlineExists", account: "recipient", asset: "test" },
+      { type: "balanceEquals", account: "recipient", asset: "test", amount: "25.5" },
+    ],
+  };
+}
+
+describe("canonical export round trips", () => {
+  it("JSON export re-validates to the same definition and content hash", () => {
+    const prepared = prepareScenario(versionedDefinition());
+    // Strip the runtime-only `contentHash` field before re-serializing — it
+    // is not part of Schema v1 and would cause additionalProperties rejection.
+    const { contentHash: _hash, ...definition } = prepared;
+    const exported = JSON.stringify(definition);
+    const revalidated = parseScenario(exported, "json");
+    expect(revalidated.contentHash).toBe(prepared.contentHash);
+    expect(revalidated.id).toBe(prepared.id);
+    expect(revalidated.version).toBe(prepared.version);
   });
 
-  afterEach(async () => {
-    await db.close();
+  it("YAML export re-validates to the same content hash as the JSON export", () => {
+    const prepared = prepareScenario(versionedDefinition());
+    const { contentHash: _hash, ...definition } = prepared;
+    const exported = stringifyYaml(definition, { sortMapEntries: true });
+    const revalidated = parseScenario(exported, "yaml");
+    expect(revalidated.contentHash).toBe(prepared.contentHash);
+    expect(canonicalJson(revalidated)).toBe(canonicalJson(prepareScenario(versionedDefinition())));
   });
 
-  it("JSON export should re-validate to same definition and content hash", async () => {
-    const scenario: ValidatedScenario = {
-      schemaVersion: 1,
-      id: "test-json-round-trip",
-      version: 1,
-      name: "JSON Round Trip Test",
-      description: "Verify JSON export validates back to same content hash",
-      network: "testnet",
-      accounts: [{ id: "issuer", generate: true, fund: true }],
-      assets: [{ id: "xlm", type: "native" }],
-      steps: [],
-      assertions: [{ type: "accountExists", account: "issuer" }],
-      contentHash: "abc123",
-    };
-
-    await db.saveScenario(scenario);
-    const exported = await db.exportScenario("test-json-round-trip", 1, "json");
-    const parsed = JSON.parse(exported);
-    const revalidated = validateScenarioDefinition(parsed);
-
-    expect(revalidated.contentHash).toBe(scenario.contentHash);
-    expect(JSON.stringify(revalidated)).toBe(JSON.stringify(scenario));
-  });
-
-  it("YAML export should re-validate to same definition and content hash", async () => {
-    const scenario: ValidatedScenario = {
-      schemaVersion: 1,
-      id: "test-yaml-round-trip",
-      version: 1,
-      name: "YAML Round Trip Test",
-      description: "Verify YAML export validates back to same content hash",
-      network: "testnet",
-      accounts: [{ id: "issuer", generate: true, fund: true }],
-      assets: [{ id: "xlm", type: "native" }],
-      steps: [],
-      assertions: [{ type: "accountExists", account: "issuer" }],
-      contentHash: "def456",
-    };
-
-    await db.saveScenario(scenario);
-    const exported = await db.exportScenario("test-yaml-round-trip", 1, "yaml");
-    const parsed = YAML.parse(exported) as Record<string, unknown>;
-    const revalidated = validateScenarioDefinition(parsed);
-
-    expect(revalidated.contentHash).toBe(scenario.contentHash);
-  });
-
-  it("Pagination should return each version once in descending order", async () => {
-    const baseId = "test-pagination";
-    for (let v = 1; v <= 5; v++) {
-      const scenario: ValidatedScenario = {
-        schemaVersion: 1,
-        id: baseId,
-        version: v,
-        name: `Version ${v}`,
-        description: `Test version ${v}`,
-        network: "testnet",
-        accounts: [{ id: "issuer", generate: true, fund: true }],
-        assets: [{ id: "xlm", type: "native" }],
-        steps: [],
-        assertions: [{ type: "accountExists", account: "issuer" }],
-        contentHash: `hash-v${v}`,
-      };
-      await db.saveScenario(scenario);
+  it("hash equivalence holds for every bundled fixture across JSON and YAML encodings", () => {
+    for (const id of ["xlm-payment", "path-payment", "authorized-trustline-clawback", "offer-self-crossing"]) {
+      const scenario = prepareScenarioById(id);
+      const { contentHash: _hash, ...definition } = scenario;
+      const json = parseScenario(JSON.stringify(definition), "json");
+      const yaml = parseScenario(stringifyYaml(definition, { sortMapEntries: true }), "yaml");
+      expect(yaml.contentHash).toBe(json.contentHash);
+      expect(json.contentHash).toBe(scenario.contentHash);
     }
-
-    const page1 = await db.listScenarioVersions(baseId, { limit: 2 });
-    expect(page1.items).toHaveLength(2);
-    expect(page1.items[0].version).toBe(5);
-    expect(page1.items[1].version).toBe(4);
-    expect(page1.nextCursor).toBeDefined();
-
-    const page2 = await db.listScenarioVersions(baseId, { limit: 2, cursor: page1.nextCursor });
-    expect(page2.items).toHaveLength(2);
-    expect(page2.items[0].version).toBe(3);
-    expect(page2.items[1].version).toBe(2);
-    expect(page2.nextCursor).toBeDefined();
-
-    const page3 = await db.listScenarioVersions(baseId, { limit: 2, cursor: page2.nextCursor });
-    expect(page3.items).toHaveLength(1);
-    expect(page3.items[0].version).toBe(1);
-    expect(page3.nextCursor).toBeUndefined();
   });
 
-  it("Pagination with limit of one should work correctly", async () => {
-    const baseId = "test-pagination-limit-one";
-    for (let v = 1; v <= 3; v++) {
-      const scenario: ValidatedScenario = {
-        schemaVersion: 1,
-        id: baseId,
-        version: v,
-        name: `Version ${v}`,
-        description: `Test version ${v}`,
-        network: "testnet",
-        accounts: [{ id: "issuer", generate: true, fund: true }],
-        assets: [{ id: "xlm", type: "native" }],
-        steps: [],
-        assertions: [{ type: "accountExists", account: "issuer" }],
-        contentHash: `hash-v${v}`,
-      };
-      await db.saveScenario(scenario);
-    }
+  it("changing a definition body changes the content hash, but reordering keys does not", () => {
+    const base = versionedDefinition();
+    const reordered = Object.fromEntries(Object.entries(base).reverse()) as unknown as ScenarioDefinition;
+    expect(contentHash(reordered)).toBe(contentHash(base));
 
-    const page1 = await db.listScenarioVersions(baseId, { limit: 1 });
-    expect(page1.items).toHaveLength(1);
-    expect(page1.items[0].version).toBe(3);
-
-    const page2 = await db.listScenarioVersions(baseId, { limit: 1, cursor: page1.nextCursor });
-    expect(page2.items).toHaveLength(1);
-    expect(page2.items[0].version).toBe(2);
-
-    const page3 = await db.listScenarioVersions(baseId, { limit: 1, cursor: page2.nextCursor });
-    expect(page3.items).toHaveLength(1);
-    expect(page3.items[0].version).toBe(1);
-    expect(page3.nextCursor).toBeUndefined();
-  });
-
-  it("Final empty page should not produce spurious continuation cursor", async () => {
-    const baseId = "test-no-spurious-cursor";
-    for (let v = 1; v <= 2; v++) {
-      const scenario: ValidatedScenario = {
-        schemaVersion: 1,
-        id: baseId,
-        version: v,
-        name: `Version ${v}`,
-        description: `Test version ${v}`,
-        network: "testnet",
-        accounts: [{ id: "issuer", generate: true, fund: true }],
-        assets: [{ id: "xlm", type: "native" }],
-        steps: [],
-        assertions: [{ type: "accountExists", account: "issuer" }],
-        contentHash: `hash-v${v}`,
-      };
-      await db.saveScenario(scenario);
-    }
-
-    const page1 = await db.listScenarioVersions(baseId, { limit: 2 });
-    expect(page1.items).toHaveLength(2);
-    expect(page1.nextCursor).toBeUndefined();
-  });
-
-  it("Multiple format exports should produce consistent results", async () => {
-    const scenario: ValidatedScenario = {
-      schemaVersion: 1,
-      id: "test-format-consistency",
-      version: 1,
-      name: "Format Consistency Test",
-      description: "Verify JSON and YAML export the same data",
-      network: "testnet",
-      accounts: [
-        { id: "issuer", generate: true, fund: true },
-        { id: "recipient", generate: true, fund: true },
-      ],
-      assets: [
-        { id: "xlm", type: "native" },
-        { id: "test", type: "issued", code: "TEST", issuer: "issuer" },
-      ],
-      steps: [
-        {
-          id: "create-trustline",
-          type: "changeTrust",
-          account: "recipient",
-          asset: "test",
-          limit: "1000",
-        },
-      ],
-      assertions: [
-        { type: "trustlineExists", account: "recipient", asset: "test" },
-      ],
-      contentHash: "consistency-test",
-    };
-
-    await db.saveScenario(scenario);
-
-    const jsonExport = await db.exportScenario("test-format-consistency", 1, "json");
-    const yamlExport = await db.exportScenario("test-format-consistency", 1, "yaml");
-
-    const jsonParsed = validateScenarioDefinition(JSON.parse(jsonExport));
-    const yamlParsed = validateScenarioDefinition(YAML.parse(yamlExport) as Record<string, unknown>);
-
-    expect(jsonParsed.id).toBe(yamlParsed.id);
-    expect(jsonParsed.version).toBe(yamlParsed.version);
-    expect(jsonParsed.contentHash).toBe(yamlParsed.contentHash);
-    expect(jsonParsed.accounts.length).toBe(yamlParsed.accounts.length);
+    const changed: ScenarioDefinition = { ...base, description: `${base.description} changed` };
+    expect(contentHash(changed)).not.toBe(contentHash(base));
+    expect(() => validateScenarioDefinition(changed)).not.toThrow();
   });
 });
+
+let registrySingleton: ReturnType<typeof createScenarioRegistry> | undefined;
+function prepareScenarioById(id: string) {
+  registrySingleton ??= createScenarioRegistry();
+  const scenario = registrySingleton.find(id);
+  if (!scenario) throw new Error(`fixture ${id} is not bundled`);
+  return scenario;
+}

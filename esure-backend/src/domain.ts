@@ -12,9 +12,11 @@ export type StepStatus = "passed" | "failed";
  *   - "trust"             – at least one changeTrust step is present
  *   - "offer"             – at least one manageSellOffer step is present
  *   - "path-payment"      – at least one pathPaymentStrictReceive or pathPaymentStrictSend step
+ *   - "issuer-controls"   – at least one issuer-flag step (setIssuerFlags,
+ *                           setTrustlineAuthorization, or clawback)
  *   - "failure-assertion" – at least one stepFailedWith assertion is present
  */
-export type ScenarioCategory = "payment" | "trust" | "offer" | "path-payment" | "failure-assertion";
+export type ScenarioCategory = "payment" | "trust" | "offer" | "path-payment" | "issuer-controls" | "failure-assertion";
 
 export interface ScenarioSummary {
   id: string;
@@ -54,7 +56,13 @@ export type ScenarioStep =
       destMin: string;
       path: string[];
       memo?: string;
-    };
+    }
+  /** Issuer sets or clears account-level authorization flags (AUTH_REQUIRED / AUTH_CLAWBACK_ENABLED). At least one flag must be present. */
+  | { id: string; type: "setIssuerFlags"; account: string; authRequired?: boolean; clawbackEnabled?: boolean }
+  /** Issuer authorizes or revokes a holder trustline (setTrustlineFlags authorized). `account` must be the asset issuer. */
+  | { id: string; type: "setTrustlineAuthorization"; account: string; holder: string; asset: string; authorized: boolean }
+  /** Issuer claws back an issued-asset amount from a holder. `account` must be the asset issuer and must have enabled clawback. */
+  | { id: string; type: "clawback"; account: string; from: string; asset: string; amount: string };
 
 export type ScenarioAssertion =
   | { type: "transactionMemoEquals"; step: string; memo: string }
@@ -63,6 +71,7 @@ export type ScenarioAssertion =
   | { type: "stepFailedWith"; step: string; transactionCode: string; operationCodes: string[] }
   | { type: "trustlineExists" | "trustlineMissing"; account: string; asset: string }
   | { type: "trustlineLimitEquals"; account: string; asset: string; limit: string }
+  | { type: "trustlineAuthorized"; account: string; asset: string; authorized: boolean }
   | { type: "accountExists" | "accountMissing"; account: string }
   | { type: "feeAwareNativeBalanceDelta"; account: string; asset: string; amount: string; step: string };
 
@@ -188,3 +197,6 @@ export interface LedgerExecutionOptions {
   onAssertion?: (assertion: AssertionResult) => void;
   friendbotRetry?: FriendbotRetryConfig;
 }
+
+/** Persisted or in-flight run record shape used by run stores and the run service. */
+export type RunRecord = RunReport;

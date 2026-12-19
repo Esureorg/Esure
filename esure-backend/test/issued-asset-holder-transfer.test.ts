@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Account, Asset, Horizon } from "@stellar/stellar-sdk";
 import { createScenarioRegistry } from "../src/scenarios.js";
-import { StellarTestnetGateway } from "../src/stellar-gateway.js";
+import { StellarTestnetGateway, canonicalDecimal } from "../src/stellar-gateway.js";
 
 // Deterministic in-memory ledger: issued-asset balances keyed by account, then CODE:ISSUER.
 type Ledger = Map<string, Map<string, number>>;
@@ -71,8 +71,9 @@ describe("issued-asset-holder-transfer scenario", () => {
 
     expect(submitted.map((entry) => entry.type)).toEqual(["changeTrust", "changeTrust", "payment", "payment"]);
     const [, , issuance, transfer] = submitted;
-    expect(issuance).toMatchObject({ amount: "100.0000000", destination: transfer?.source });
-    expect(transfer).toMatchObject({ amount: "40.0000000" });
+    expect(issuance).toMatchObject({ destination: transfer?.source });
+    expect(issuance && canonicalDecimal(issuance.amount ?? "")).toBe("100");
+    expect(transfer && canonicalDecimal(transfer.amount ?? "")).toBe("40");
     expect(transfer?.destination).not.toBe(issuance?.source);
 
     expect(execution.steps).toEqual(expect.arrayContaining([

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { RunService } from "../src/run-service.js";
 import { InMemoryRunStore } from "../src/run-store.js";
-import type { LedgerGateway } from "../src/stellar-gateway.js";
+import type { LedgerGateway } from "../src/domain.js";
 import type { ValidatedScenario } from "../src/domain.js";
 
 /**
@@ -9,30 +9,35 @@ import type { ValidatedScenario } from "../src/domain.js";
  * wall-clock jumps.
  *
  * The `now` parameter keeps its role for wall-clock timestamps
- * (`createdAt`, `completedAt`).  The new `monotonicNow` parameter measures
+ * (`createdAt`, `completedAt`).  The `monotonicNow` parameter measures
  * elapsed time only, so an NTP correction mid-run does not produce a
  * negative or artificially short duration.
  */
-
-function makeGateway(): LedgerGateway {
-  return {
-    submitPayment: vi.fn().mockResolvedValue({ transactionHash: "TX", ledger: 1 }),
-    getBalance: vi.fn().mockResolvedValue("100.0000000"),
-    getAssetBalance: vi.fn().mockResolvedValue("50.0000000"),
-    getAccount: vi.fn().mockResolvedValue({ sequence: "1" }),
-    getTransaction: vi.fn().mockResolvedValue(null),
-  } as unknown as LedgerGateway;
-}
 
 function makeScenario(): ValidatedScenario {
   return {
     id: "xlm-payment",
     version: 1,
     schemaVersion: 1,
-    contentHash: "sha256:" + "a".repeat(64),
+    name: "Monotonic duration",
+    description: "Synthetic scenario for duration measurement.",
     network: "testnet",
+    contentHash: "sha256:" + "a".repeat(64),
+    accounts: [],
+    assets: [],
     steps: [],
-  } as unknown as ValidatedScenario;
+    assertions: [],
+  };
+}
+
+function blockingGateway(): { gateway: LedgerGateway; resolveExecution: (execution: { steps: []; assertions: [] }) => void } {
+  let resolveExecution!: (execution: { steps: []; assertions: [] }) => void;
+  const gateway: LedgerGateway = {
+    execute: vi.fn(() => new Promise<{ steps: []; assertions: [] }>((resolve) => {
+      resolveExecution = resolve;
+    })),
+  };
+  return { gateway, resolveExecution: (execution) => resolveExecution(execution) };
 }
 
 describe("RunService monotonic duration (issue #213)", () => {
@@ -44,33 +49,26 @@ describe("RunService monotonic duration (issue #213)", () => {
     const monotonicNow = () => monotonic;
 
     const store = new InMemoryRunStore();
-    const gateway = makeGateway();
+    const { gateway, resolveExecution } = blockingGateway();
     const service = new RunService(
       store,
       gateway,
-      { maxConcurrentRuns: 5, runTimeoutMs: 10_000, stepTimeoutMs: 5_000 },
+      { maxConcurrentRuns: 5, runTimeoutMs: 60_000, stepTimeoutMs: 5_000 },
       wallNow,
-      undefined, // logger
+      undefined,
       monotonicNow,
     );
 
-    const scenario = makeScenario();
-
-    let resolveStep!: () => void;
-    (gateway.submitPayment as ReturnType<typeof vi.fn>).mockImplementation(
-      () => new Promise<{ transactionHash: string; ledger: number }>((resolve) => {
-        resolveStep = () => resolve({ transactionHash: "TX", ledger: 1 });
-      })
-    );
-
-    const startPromise = service.start(scenario);
+    const startPromise = service.start(makeScenario());
+    await vi.waitFor(() => expect(gateway.execute).toHaveBeenCalled());
 
     // Simulate a wall-clock jump (e.g. NTP correction) while the run is in flight
     wallClock += 100_000; // +100 seconds wall-clock jump
     monotonic += 1_500;   // +1.5 seconds real elapsed time
 
-    resolveStep();
+    resolveExecution({ steps: [], assertions: [] });
     await startPromise;
+    await vi.waitFor(() => expect(service.getMetrics().runDuration.count).toBe(1));
 
     const metrics = service.getMetrics();
     // Duration should reflect the monotonic elapsed time (~1500ms), not the
@@ -84,14 +82,13 @@ describe("RunService monotonic duration (issue #213)", () => {
     const wallClock = 1_700_000_000_000;
     const monotonicNow = () => 0;
 
-    const store = new InMemoryRunStore();
-    const gateway = makeGateway();
-    (gateway.submitPayment as ReturnType<typeof vi.fn>).mockResolvedValue({ transactionHash: "TX", ledger: 1 });
-
+    // Use wallClock as the store's clock so retention expiry uses the same epoch.
+    const store = new InMemoryRunStore(500, 365 * 24 * 60 * 60 * 1000, () => wallClock);
+    const { gateway, resolveExecution } = blockingGateway();
     const service = new RunService(
       store,
       gateway,
-      { maxConcurrentRuns: 5, runTimeoutMs: 10_000, stepTimeoutMs: 5_000 },
+      { maxConcurrentRuns: 5, runTimeoutMs: 60_000, stepTimeoutMs: 5_000 },
       () => wallClock,
       undefined,
       monotonicNow,
@@ -99,8 +96,13 @@ describe("RunService monotonic duration (issue #213)", () => {
 
     const run = await service.start(makeScenario());
     expect(Date.parse(run.createdAt)).toBe(wallClock);
-    if (run.completedAt) {
-      expect(Date.parse(run.completedAt)).toBe(wallClock);
-    }
+    // Allow the setImmediate in RunService to fire before resolving.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    resolveExecution({ steps: [], assertions: [] });
+    await vi.waitFor(() => {
+      const stored = store.get(run.id);
+      expect(stored?.status).toBe("passed");
+      expect(stored?.completedAt && Date.parse(stored.completedAt)).toBe(wallClock);
+    });
   });
 });

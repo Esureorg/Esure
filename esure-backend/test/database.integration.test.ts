@@ -272,6 +272,7 @@ function databaseConfig(databaseUrl: string): AppConfig {
     rateLimitMax: 100, runRateLimitMax: 50, rateLimitWindowMs: 60_000, bodyLimitBytes: 16_384,
     persistenceMode: "published", databaseUrl, databasePoolMax: 5, databaseConnectionTimeoutMs: 5_000, databaseQueryTimeoutMs: 5_000, databaseIdleTimeoutMs: 10_000,
     runPersistenceEnabled: false,
+    idempotencyMaxEntries: 1_000, idempotencyRetentionMs: 86_400_000,
   };
 }
 

@@ -66,10 +66,10 @@ describe("Amount Boundary Tests (Issue #115)", () => {
       }
     });
 
-    it("should handle Stellar max value (9223372036854.7807)", () => {
+    it("should handle Stellar max value (922337203685.4775807)", () => {
       const scenario = {
         ...validScenarioBase,
-        assertions: [{ type: "balanceEquals" as const, account: "a", asset: "xlm", amount: "9223372036854.7807" }],
+        assertions: [{ type: "balanceEquals" as const, account: "a", asset: "xlm", amount: "922337203685.4775807" }],
       };
       expect(() => validateScenarioDefinition(scenario)).not.toThrow();
     });

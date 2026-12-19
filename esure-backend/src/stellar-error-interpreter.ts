@@ -331,6 +331,48 @@ const OPERATION_CODE_INTERPRETATIONS: Record<string, StellarErrorInterpretation>
     suggestions: ["Source account must create trustline first"],
     retryable: true,
   },
+  op_under_dest_min: {
+    summary: "Delivered amount below destination minimum",
+    explanation: "A strict-send path payment could not deliver at least the declared destMin to the destination.",
+    causes: [
+      "Available path liquidity yields less output than destMin",
+      "The sender fixed sendAmount but offers cannot meet the minimum receive"
+    ],
+    suggestions: [
+      "Lower destMin or raise sendAmount",
+      "Add orderbook liquidity along the path",
+      "Use strict-receive when the destination amount is the fixed requirement"
+    ],
+    retryable: true,
+  },
+  op_too_few_offers: {
+    summary: "Not enough offers along the path",
+    explanation: "The path payment could not be completed with the available orderbook liquidity, including when sendMax caps the source spend below the required amount.",
+    causes: [
+      "No offers exist for a required conversion",
+      "sendMax is lower than the source amount needed to deliver destAmount",
+      "An account's own offers cannot be crossed by that same account"
+    ],
+    suggestions: [
+      "Increase sendMax or destAmount feasibility",
+      "Provide liquidity for every hop in the path",
+      "Verify the path intermediate assets have funded offers"
+    ],
+    retryable: true,
+  },
+  op_invalid_limit: {
+    summary: "Invalid trustline limit",
+    explanation: "The requested trustline limit is invalid, for example when it is lowered below the current balance or when no limit is provided for an unauthorized trustline.",
+    causes: [
+      "New limit is below the trustline's existing balance",
+      "Authorization-required assets need an explicit positive limit"
+    ],
+    suggestions: [
+      "Raise the limit above the current balance before reducing it",
+      "Keep the balance at zero before lowering a limit"
+    ],
+    retryable: false,
+  },
 };
 
 /**

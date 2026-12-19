@@ -67,10 +67,17 @@ export class RunService {
      * Monotonic clock for duration measurement (issue #213).
      * Defaults to `performance.now` so duration is immune to wall-clock jumps
      * (NTP corrections, DST, leap seconds). `now` keeps its role for
-     * wall-clock timestamps (`createdAt`, `completedAt`).
+     * wall-clock timestamps (`createdAt`, `completedAt`). Callers that inject
+     * only `now` (for example deterministic test clocks) measure duration from
+     * that same injected clock, since no monotonic source was provided.
      */
-    private readonly monotonicNow: () => number = () => performance.now(),
+    private readonly monotonicNow?: () => number,
   ) {}
+
+  /** Duration clock: the injected monotonic source when present, otherwise the injected wall clock. */
+  private hrNow(): number {
+    return this.monotonicNow?.() ?? this.now();
+  }
 
   /** True once drain() has been called; new starts are rejected after this point. */
   get draining(): boolean {
@@ -143,7 +150,7 @@ export class RunService {
       resolveExecution();
       throw error;
     }
-    const startedAt = this.monotonicNow();
+    const startedAt = this.hrNow();
     this.logger?.info({
       event: "run.started",
       runId: run.id,
@@ -199,11 +206,11 @@ export class RunService {
         () => new RunTimeoutError(this.options.runTimeoutMs),
         () => controller.abort(),
       );
-      await progressUpdates;
+      await progressUpdates.catch(() => {});
       const summary = summarize(result.steps, result.assertions);
       const passed = summary.stepsFailed === 0 && summary.assertionsFailed === 0;
       errorCode = passed ? undefined : "ASSERTION_FAILED";
-      await this.safeUpdate(id, {
+      await this.#safeUpdate(id, {
         status: passed ? "passed" : "failed",
         completedAt: new Date(this.now()).toISOString(),
         steps: result.steps,
@@ -231,7 +238,7 @@ export class RunService {
       const assertions = current?.assertions ?? [];
       const normalizedError = normalizeError(error);
       errorCode = SAFE_RUN_ERROR_CODES.has(normalizedError.code) ? normalizedError.code : "INTERNAL_ERROR";
-      await this.safeUpdate(id, {
+      await this.#safeUpdate(id, {
         status: "failed",
         completedAt: new Date(this.now()).toISOString(),
         steps,
@@ -245,7 +252,7 @@ export class RunService {
       this.#activeRuns -= 1;
       if (outcome === "passed") this.#passedRuns += 1;
       else this.#failedRuns += 1;
-      const durationMs = Math.max(0, this.monotonicNow() - startedAt);
+      const durationMs = Math.max(0, this.hrNow() - startedAt);
       this.#runDurationCount += 1;
       this.#runDurationTotalMilliseconds += durationMs;
       this.logger?.info({

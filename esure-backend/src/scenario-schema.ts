@@ -50,6 +50,9 @@ export const scenarioSchemaV1 = {
         { type: "object", additionalProperties: false, required: ["id", "type", "account", "sellingAsset", "buyingAsset", "amount", "price"], properties: { id, type: { const: "manageSellOffer" }, account: id, sellingAsset: id, buyingAsset: id, amount: positiveAmount, price: positiveAmount } },
         { type: "object", additionalProperties: false, required: ["id", "type", "from", "to", "sendAsset", "sendMax", "destAsset", "destAmount", "path"], properties: { id, type: { const: "pathPaymentStrictReceive" }, from: id, to: id, sendAsset: id, sendMax: positiveAmount, destAsset: id, destAmount: positiveAmount, path: { type: "array", maxItems: 5, items: id } } },
         { type: "object", additionalProperties: false, required: ["id", "type", "from", "to", "sendAsset", "sendAmount", "destAsset", "destMin", "path"], properties: { id, type: { const: "pathPaymentStrictSend" }, from: id, to: id, sendAsset: id, sendAmount: positiveAmount, destAsset: id, destMin: positiveAmount, path: { type: "array", maxItems: 5, items: id } } },
+        { type: "object", additionalProperties: false, required: ["id", "type", "account"], properties: { id, type: { const: "setIssuerFlags" }, account: id, authRequired: { type: "boolean" }, clawbackEnabled: { type: "boolean" } } },
+        { type: "object", additionalProperties: false, required: ["id", "type", "account", "holder", "asset", "authorized"], properties: { id, type: { const: "setTrustlineAuthorization" }, account: id, holder: id, asset: id, authorized: { type: "boolean" } } },
+        { type: "object", additionalProperties: false, required: ["id", "type", "account", "from", "asset", "amount"], properties: { id, type: { const: "clawback" }, account: id, from: id, asset: id, amount: positiveAmount } },
       ] },
     },
     assertions: {
@@ -62,6 +65,7 @@ export const scenarioSchemaV1 = {
         { type: "object", additionalProperties: false, required: ["type", "step", "transactionCode", "operationCodes"], properties: { type: { const: "stepFailedWith" }, step: id, transactionCode: resultCode, operationCodes: { type: "array", minItems: 0, maxItems: 100, items: resultCode } } },
         { type: "object", additionalProperties: false, required: ["type", "account", "asset"], properties: { type: { enum: ["trustlineExists", "trustlineMissing"] }, account: id, asset: id } },
         { type: "object", additionalProperties: false, required: ["type", "account", "asset", "limit"], properties: { type: { const: "trustlineLimitEquals" }, account: id, asset: id, limit: positiveAmount } },
+        { type: "object", additionalProperties: false, required: ["type", "account", "asset", "authorized"], properties: { type: { const: "trustlineAuthorized" }, account: id, asset: id, authorized: { type: "boolean" } } },
         { type: "object", additionalProperties: false, required: ["type", "account"], properties: { type: { enum: ["accountExists", "accountMissing"] }, account: id } },
         { type: "object", additionalProperties: false, required: ["type", "account", "asset", "amount", "step"], properties: { type: { const: "feeAwareNativeBalanceDelta" }, account: id, asset: id, amount: signedAmount, step: id } },
       ] },
@@ -173,6 +177,26 @@ function validateReferences(scenario: ScenarioDefinition): void {
       if (!assets.has(step.sellingAsset)) issues.push(`step ${step.id} references unknown selling asset ${step.sellingAsset}`);
       if (!assets.has(step.buyingAsset)) issues.push(`step ${step.id} references unknown buying asset ${step.buyingAsset}`);
       if (step.sellingAsset === step.buyingAsset) issues.push(`step ${step.id} must sell and buy different assets`);
+    } else if (step.type === "setIssuerFlags") {
+      if (!accounts.has(step.account)) issues.push(`step ${step.id} references unknown account ${step.account}`);
+      if (step.authRequired === undefined && step.clawbackEnabled === undefined) issues.push(`step ${step.id} must set at least one issuer flag`);
+      if (accounts.has(step.account) && !scenario.assets.some((asset) => asset.type === "issued" && asset.issuer === step.account)) {
+        issues.push(`step ${step.id} account ${step.account} must issue at least one declared asset`);
+      }
+    } else if (step.type === "setTrustlineAuthorization") {
+      if (!accounts.has(step.account)) issues.push(`step ${step.id} references unknown account ${step.account}`);
+      if (!accounts.has(step.holder)) issues.push(`step ${step.id} references unknown holder ${step.holder}`);
+      const asset = scenario.assets.find((candidate) => candidate.id === step.asset);
+      if (!assets.has(step.asset)) issues.push(`step ${step.id} references unknown asset ${step.asset}`);
+      else if (asset?.type === "native") issues.push(`step ${step.id} cannot authorize a trustline for native XLM`);
+      else if (accounts.has(step.account) && asset?.type === "issued" && asset.issuer !== step.account) issues.push(`step ${step.id} account ${step.account} must be the issuer of asset ${step.asset}`);
+    } else if (step.type === "clawback") {
+      if (!accounts.has(step.account)) issues.push(`step ${step.id} references unknown account ${step.account}`);
+      if (!accounts.has(step.from)) issues.push(`step ${step.id} references unknown holder ${step.from}`);
+      const asset = scenario.assets.find((candidate) => candidate.id === step.asset);
+      if (!assets.has(step.asset)) issues.push(`step ${step.id} references unknown asset ${step.asset}`);
+      else if (asset?.type === "native") issues.push(`step ${step.id} cannot claw back native XLM`);
+      else if (accounts.has(step.account) && asset?.type === "issued" && asset.issuer !== step.account) issues.push(`step ${step.id} account ${step.account} must be the issuer of asset ${step.asset}`);
     } else {
       if (!accounts.has(step.from)) issues.push(`step ${step.id} references unknown source account ${step.from}`);
       if (!accounts.has(step.to)) issues.push(`step ${step.id} references unknown destination account ${step.to}`);
@@ -204,6 +228,9 @@ function validateAssertionReferences(assertion: ScenarioAssertion, accounts: Set
   }
   if (assertion.type === "trustlineLimitEquals" && scenario.assets.find((asset) => asset.id === assertion.asset)?.type === "native") {
     issues.push("assertion trustlineLimitEquals cannot target native XLM");
+  }
+  if (assertion.type === "trustlineAuthorized" && scenario.assets.find((asset) => asset.id === assertion.asset)?.type === "native") {
+    issues.push("assertion trustlineAuthorized cannot target native XLM");
   }
   if (assertion.type === "feeAwareNativeBalanceDelta" && assets.has(assertion.asset) && scenario.assets.find((asset) => asset.id === assertion.asset)?.type !== "native") {
     issues.push("assertion feeAwareNativeBalanceDelta must target the native XLM asset");

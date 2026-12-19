@@ -81,28 +81,33 @@ export const reportFixturesV1 = {
 
 export function pathPaymentSendMaxExceededScenario(): ScenarioDefinition {
   return {
-    schemaVersion: 1, id: "path-payment-send-max-exceeded", version: 1,
+    schemaVersion: 1, id: "path-payment-sendmax-exceeded", version: 1,
     name: "Path payment strict receive exceeds sendMax",
-    description: "Strict-receive path payment whose sendMax is below the required source amount.",
+    description: "Strict-receive path payment whose sendMax is below the required source amount for the requested destination amount.",
     network: "testnet",
     accounts: [
       { id: "issuer", generate: true, fund: true },
+      { id: "market-maker", generate: true, fund: true },
       { id: "source", generate: true, fund: true },
       { id: "recipient", generate: true, fund: true },
     ],
     assets: [
       { id: "xlm", type: "native" },
+      { id: "eur", type: "issued", code: "EUR", issuer: "issuer" },
       { id: "usdc", type: "issued", code: "USDC", issuer: "issuer" },
     ],
     steps: [
-      { id: "trust-source", type: "changeTrust", account: "source", asset: "usdc", limit: "1000" },
-      { id: "trust-recipient", type: "changeTrust", account: "recipient", asset: "usdc", limit: "1000" },
-      { id: "fund-source", type: "payment", from: "issuer", to: "source", asset: "usdc", amount: "100" },
-      { id: "offer", type: "manageSellOffer", account: "source", selling: "usdc", buying: "xlm", amount: "100", price: "1" },
+      { id: "market-maker-trusts-eur", type: "changeTrust", account: "market-maker", asset: "eur", limit: "1000" },
+      { id: "market-maker-trusts-usdc", type: "changeTrust", account: "market-maker", asset: "usdc", limit: "1000" },
+      { id: "recipient-trusts-usdc", type: "changeTrust", account: "recipient", asset: "usdc", limit: "1000" },
+      { id: "fund-market-maker-eur", type: "payment", from: "issuer", to: "market-maker", asset: "eur", amount: "100" },
+      { id: "fund-market-maker-usdc", type: "payment", from: "issuer", to: "market-maker", asset: "usdc", amount: "100" },
+      { id: "offer-eur-for-xlm", type: "manageSellOffer", account: "market-maker", sellingAsset: "eur", buyingAsset: "xlm", amount: "100", price: "1" },
+      { id: "offer-usdc-for-eur", type: "manageSellOffer", account: "market-maker", sellingAsset: "usdc", buyingAsset: "eur", amount: "100", price: "1" },
       {
         id: "strict-receive", type: "pathPaymentStrictReceive", from: "source", to: "recipient",
-        sendAsset: "xlm", sendMax: "0.5", destinationAsset: "usdc", destinationAmount: "10",
-        path: ["usdc"],
+        sendAsset: "xlm", sendMax: "1", destAsset: "usdc", destAmount: "10",
+        path: ["eur"],
       },
     ],
     assertions: [

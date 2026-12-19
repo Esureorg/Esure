@@ -10,7 +10,7 @@ const migrationPattern = /^(\d{3})_[a-z0-9_]+\.sql$/;
 const migrationLockKey = 7_235_817_221;
 
 /** Package-relative default migrations directory (issue #227). */
-const packageMigrationsDir = resolve(dirname(fileURLToPath(import.meta.url)), "../../migrations");
+const packageMigrationsDir = resolve(dirname(fileURLToPath(import.meta.url)), "../migrations");
 
 export class DatabaseUnavailableError extends Error {
   constructor() { super("Database operation unavailable"); this.name = "DatabaseUnavailableError"; }
