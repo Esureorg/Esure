@@ -67,6 +67,35 @@ Returns the public scenario definition or `404` when it is unavailable.
 These read-only routes require explicitly enabled PostgreSQL published mode.
 Public scenario create, update, archive, and delete routes remain disabled.
 
+### Exact-version scenario execution flow
+
+1. **Discover scenarios or paginated version history:**
+
+```bash
+curl -s http://localhost:3001/api/v1/scenarios
+curl -s "http://localhost:3001/api/v1/scenarios/issued-asset-payment/versions?limit=20&cursor=2"
+```
+
+When published persistence mode is disabled, `/versions` and `/versions/{version}` return `503 PERSISTENCE_REQUIRED`. When a scenario has no matching entries, `/versions` returns `404 SCENARIO_NOT_FOUND`.
+
+2. **Inspect or export an exact version (published mode):**
+
+```bash
+curl -s http://localhost:3001/api/v1/scenarios/issued-asset-payment/versions/1
+```
+
+3. **Execute an exact version:**
+
+```bash
+curl -s -X POST http://localhost:3001/api/v1/runs \
+  -H "content-type: application/json" \
+  -d '{"scenarioId":"issued-asset-payment","scenarioVersion":1,"inputs":{}}'
+```
+
+4. **Missing or mismatched version responses:**
+- In published mode, requesting a non-existent `scenarioVersion` returns `404 SCENARIO_VERSION_NOT_FOUND`.
+- In disabled (bundled) mode, requesting a `scenarioVersion` that differs from the bundled version returns `409 SCENARIO_VERSION_MISMATCH`.
+
 ## Start a run
 
 ### `POST /api/v1/runs`

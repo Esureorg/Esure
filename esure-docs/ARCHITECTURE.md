@@ -150,3 +150,13 @@ The backend owns the canonical OpenAPI document and scenario JSON Schema. The
 frontend consumes types from tagged backend releases. Equivalent types must not
 be copied and edited independently across repositories.
 
+## Frontend API proxy
+
+The Next.js frontend exposes a same-origin proxy at `esure-frontend/src/app/api/backend/[...path]/route.ts` that forwards requests to `ESURE_BACKEND_URL` (defaulting to `http://127.0.0.1:3001`) with `cache: "no-store"` and a 30-second timeout.
+
+- **Allowed methods and paths:** Every path segment must match `/^[a-zA-Z0-9-]+$/`. `GET` is restricted to `/health`, `/api/v1/scenarios`, `/api/v1/runs/{runId}`, and `/api/v1/runs/{runId}/report`. `POST` is restricted to `/api/v1/runs`.
+- **Rejection behavior:** Disallowed methods, invalid path segments, or unlisted routes return HTTP `404` with `PROXY_ROUTE_DENIED`. If the backend is unreachable or times out, the proxy returns HTTP `503` with `BACKEND_UNAVAILABLE`.
+- **Header allowlists:** Outbound requests forward only `accept: application/json` (plus `content-type: application/json` for `POST`). Inbound responses forward only `content-type` (defaulting to `application/json`) and `content-disposition` when present.
+- **Credentials and request-body handling:** Browser cookies, `Authorization` headers, and arbitrary client headers are not forwarded to the backend. `POST /api/v1/runs` forwards the raw request body text (`await request.text()`) as JSON without attaching user credentials.
+- **Related tests:** See [`esure-frontend/src/lib/api.test.ts`](../esure-frontend/src/lib/api.test.ts), [`esure-frontend/e2e/primary-journey.spec.ts`](../esure-frontend/e2e/primary-journey.spec.ts), and [`esure-backend/test/ci-and-docs-560-568.test.ts`](../esure-backend/test/ci-and-docs-560-568.test.ts).
+
