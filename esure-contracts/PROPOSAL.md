@@ -220,7 +220,247 @@ enabled.
 - Does v2 require an explicit migration/version negotiation policy for
   clients, published scenarios, and persisted reports?
 
-## Out of Scope
+## Reproducible WASM Builds
+
+A versioned artifact is only meaningful if the same source reliably produces
+the same bytes. Without a pinned toolchain and a verified checksum manifest,
+two copies of "version 1.0.0" may differ silently.
+
+### Pinned toolchain
+
+The contract package must include a `rust-toolchain.toml` (or equivalent
+`rust-toolchain` file) that pins the Rust channel, version, and
+`wasm32-unknown-unknown` target. Example:
+
+```toml
+[toolchain]
+channel = "1.82.0"
+targets = ["wasm32-unknown-unknown"]
+```
+
+The pinned version and the `soroban-sdk` / `stellar-xdr` crate versions must
+appear together in a contract-level `README` or `DESIGN.md` section so a
+reviewer can confirm they are consistent without running a build.
+
+The CI job that produces the artifact must record the exact rustc version and
+`cargo --locked` must be used for all builds to prevent dependency drift.
+
+### Deterministic inputs
+
+- Build the WASM with `cargo build --release --target wasm32-unknown-unknown
+  --locked` and no features or environment variables that vary between machines.
+- Do not embed a build timestamp, hostname, or anything else that changes
+  between identical runs. The `soroban-sdk` optimization pass (`soroban contract
+  optimize`) is part of the pinned toolchain step and must be applied before the
+  digest is computed.
+- The optimized WASM must be byte-for-byte identical when rebuilt from the same
+  source, toolchain, and lock file on a clean checkout.
+
+### Checksum manifest
+
+Publish an `artifacts.json` manifest alongside each versioned release:
+
+```json
+{
+  "fixtureId": "conditional-payment",
+  "version": "1.0.0",
+  "files": {
+    "conditional_payment.wasm": {
+      "sha256": "<64 hex digits of the optimized WASM>",
+      "sizeBytes": 12345
+    },
+    "interface.json": {
+      "sha256": "<64 hex digits of the interface metadata>",
+      "sizeBytes": 890
+    }
+  },
+  "sourceRevision": "<full git commit SHA>",
+  "rustcVersion": "1.82.0",
+  "sorobanSdkVersion": "21.7.0"
+}
+```
+
+`artifacts.json` is committed to the repository at the tag that corresponds to
+the release. The backend allowlist references the manifest by version; the
+harness verifies the WASM digest against `artifacts.json` before every use
+(gate G2 in `FIXTURE_IDENTITY.md`).
+
+### Review evidence
+
+A pull request that publishes a new artifact version must include:
+
+- The `artifacts.json` manifest with correct digests.
+- A reproducibility attestation: a maintainer ran the build independently and
+  confirmed the WASM digest matches.
+- The diff between the previous and new source revision.
+- Updated resource ceilings in `artifacts.json` if CPU, memory, or I/O
+  measurements changed.
+
+No artifact version may be re-published with different bytes. If a build error
+produced the wrong bytes, increment the version and document the reason.
+
+## Testnet Identity and Mainnet Guard
+
+Esure is Testnet-only. The harness must enforce this at every layer so that an
+accidental or adversarial Mainnet call is impossible.
+
+### Network passphrase binding
+
+The network passphrase is the canonical identifier for a Stellar network
+instance. The harness reads it from its own server configuration, never from
+scenario input or an HTTP caller. The only accepted value is:
+
+```
+Test SDF Network ; September 2015
+```
+
+This string must be compared byte-for-byte at three points:
+
+1. **Scenario validation (offline).** Any scenario that names a network other
+   than `testnet` is rejected before any code path that could reach a network.
+2. **RPC client construction.** The SDK client is initialized with the
+   hardcoded Testnet passphrase. If the configured RPC endpoint returns a
+   different passphrase in a capability response, the harness aborts the run
+   with a `network_mismatch` error.
+3. **Deployment identity recording.** The passphrase stored in deployment
+   identity (see `FIXTURE_IDENTITY.md`) must equal the hardcoded value; a
+   mismatch triggers `fixture_stale` before any invocation.
+
+### Contract ID provenance
+
+A contract ID is derived from the deployer address, salt, and network passphrase.
+The same source values on Mainnet produce a different contract ID, but the IDs
+are not distinguished by format alone. The harness therefore enforces provenance
+by:
+
+- Never accepting a literal contract ID from scenario input (gate G1 in
+  `FIXTURE_IDENTITY.md`).
+- Resolving contract IDs only from deployment results obtained during the
+  current run against the Testnet-bound RPC client.
+- Recording the `networkPassphrase` with every stored deployment identity and
+  rejecting any reuse that shows a different passphrase (gate G3).
+
+### Explicit Testnet allowlist
+
+The harness maintains an allowlist of approved fixture identifiers. Only
+entries in this list may be deployed or invoked. The list is a source-code
+constant (not a configuration file or database table) and is reviewed on every
+change. Example schema:
+
+```ts
+const APPROVED_FIXTURES: ReadonlyMap<string, { versions: string[] }> = new Map([
+  ["conditional-payment", { versions: ["1.0.0"] }],
+]);
+```
+
+An identifier or version absent from the list produces a `fixture_not_allowed`
+error with `retryable: false` before any network call.
+
+### Negative Mainnet criteria
+
+A conforming implementation must satisfy all of the following. Any CI check
+that covers the harness should verify at least the first three:
+
+| Criterion | Verification |
+| --- | --- |
+| No RPC call is made when `network` is not `testnet` | Unit test: validation rejects non-testnet before any SDK call. |
+| The SDK client is never constructed with the Mainnet passphrase | Static grep: `Public Global Stellar Network ; September 2015` must not appear outside comments or test fixtures. |
+| A scenario with a literal contract ID fails validation offline | Unit test: G1 gate rejects `contractId: C...` in scenario input. |
+| Deployment identity with wrong passphrase triggers `fixture_stale` | Unit test: G3 gate rejects a stored identity whose `networkPassphrase` differs from configuration. |
+| RPC endpoint is not caller-supplied | Code review: RPC URL comes only from server environment configuration. |
+
+## Event Reporting: Size Caps and Sensitive-Value Treatment
+
+Contract events are untrusted data produced by on-chain execution. Without
+explicit bounds and redaction rules, a malformed or adversarially crafted event
+could bloat a report, leak sensitive values, or surface raw XDR.
+
+### Event count and byte caps
+
+These limits apply to events collected during a single step (one invocation or
+deployment transaction):
+
+| Limit | Value | Rationale |
+| --- | --- | --- |
+| Maximum events recorded per step | 5 | Matches `eventCount` ceiling in `SIMULATION_RESOURCES.md`. A step that emits more than 5 events exceeds the resource budget and fails before submission. |
+| Maximum encoded bytes for all events in one step | 2 048 bytes | Matches `eventBytes` ceiling in `SIMULATION_RESOURCES.md`. |
+| Maximum topic string length | 64 bytes | Topics are short symbolic identifiers; longer values are truncated and flagged. |
+| Maximum data value length (after type encoding) | 256 bytes | Enough for a numeric balance or a Strkey address; prevents storage of arbitrary blobs. |
+| Maximum events recorded per report | 100 (5 events × 20 steps) | Bounded by `SCENARIO_LIMITS.steps`. |
+
+Events beyond the per-step count cap are dropped and the step records
+`events.status: "capped"`. Exceeding the byte cap fails the step with
+`resource_limit_exceeded` (the event budget is part of the resource budget
+enforced before submission).
+
+### Stable ordering
+
+Events from a single invocation are recorded in the order the network returns
+them. The harness must not sort, deduplicate, or reorder events. If the
+assertion type is `eventEmitted` with no position constraint, the assertion
+matches the first qualifying event in network order.
+
+### Redacted fields
+
+The following must never appear in a stored event record:
+
+| Sensitive value | Treatment |
+| --- | --- |
+| Secret keys and signing material | Must never reach the event pipeline; the harness does not log or store invocation authorization entries. |
+| Raw XDR (topics, data, auth entries, result meta, diagnostic events) | Excluded entirely. Only decoded, type-validated values are stored. |
+| RPC request IDs, endpoint URLs, response headers | Excluded from reports; retained only in structured internal logs if needed for debugging. |
+| WASM bytes or the WASM hash of anything other than the allowlisted artifact | Excluded from event records and reports. |
+| Footprint ledger keys and contract storage values | Counts only (see `SIMULATION_RESOURCES.md`). |
+
+### Report contribution limits
+
+Each event in a step result contributes the following fields only:
+
+```json
+{
+  "contract": "<Strkey contract address, 56 chars>",
+  "type": "<event type: contract | system | diagnostic>",
+  "topics": ["<decoded topic string, ≤ 64 bytes each>"],
+  "data": "<decoded data string, ≤ 256 bytes>"
+}
+```
+
+`diagnostic` events must not appear in stored reports or API responses. They
+may be used internally for debugging but must be explicitly excluded before
+persistence.
+
+### Sanitized example
+
+```json
+{
+  "id": "release",
+  "type": "invokeContract",
+  "status": "passed",
+  "events": {
+    "status": "complete",
+    "items": [
+      {
+        "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+        "type": "contract",
+        "topics": ["released"],
+        "data": "true"
+      }
+    ]
+  }
+}
+```
+
+If event decoding fails for any item (unexpected type, oversized value, missing
+field), that item is replaced with:
+
+```json
+{ "status": "decode_error", "index": 0 }
+```
+
+A `decode_error` item does not fail the step, but it is counted against the
+per-step event cap.
+
+
 
 - Implementing contracts, backend execution, CLI support, or dashboard changes.
 - Compiling, uploading, or executing arbitrary user-provided WASM.

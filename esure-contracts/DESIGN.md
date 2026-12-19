@@ -37,6 +37,9 @@ conditional payment as the first prototype candidate, still proposal-only.
 - [Fixture identity and reset behavior](./FIXTURE_IDENTITY.md)
 - [Simulation resource evidence](./SIMULATION_RESOURCES.md)
 - [Deterministic local test strategy](./TEST_STRATEGY.md)
+- [Reproducible WASM builds](./PROPOSAL.md#reproducible-wasm-builds) — pinned toolchain, deterministic inputs, checksum manifest, and review evidence.
+- [Testnet identity and Mainnet guard](./PROPOSAL.md#testnet-identity-and-mainnet-guard) — network passphrase binding, contract ID provenance, explicit allowlist, and negative Mainnet criteria.
+- [Event reporting: size caps and sensitive-value treatment](./PROPOSAL.md#event-reporting-size-caps-and-sensitive-value-treatment) — event count/byte caps, stable ordering, redacted fields, and report contribution limits.
 
 ## Non-goals
 
