@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -146,4 +148,48 @@ jobs:
       - name: Test frontend
         working-directory: esure-frontend
         run: npm test
+
+  sbom:
+    name: Generate and verify SBOM
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Generate CycloneDX SBOMs from lockfiles
+        run: node scripts/generate-sbom.mjs --out-dir sbom-artifacts --verify
+      - name: Upload SBOM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cyclonedx
+          path: sbom-artifacts/
+          retention-days: 30
+          if-no-files-found: error
+
+  release-sbom:
+    name: Attach SBOM to release
+    needs: [sbom]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download SBOM artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: sbom-cyclonedx
+          path: sbom-artifacts
+      - name: Verify SBOM checksums
+        working-directory: sbom-artifacts
+        run: sha256sum -c SHA256SUMS.txt
+      - name: Attach SBOM artifacts to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" sbom-artifacts/*.cdx.json sbom-artifacts/SHA256SUMS.txt --clobber
+
 

@@ -95,7 +95,9 @@
     "test:watch": "vitest",
     "typecheck": "npm run generate:api-types && tsc --noEmit",
     "check:links": "node scripts/check-links.mjs --offline",
-    "check": "npm run typecheck && npm test && npm run check:links"
+    "check": "npm run typecheck && npm test && npm run check:links",
+    "db:fixture-hash-report": "tsx scripts/generate-fixture-hash-report.ts",
+    "db:generate-fixture-manifest": "tsx scripts/generate-fixture-manifest.ts"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "^16.2.0",
