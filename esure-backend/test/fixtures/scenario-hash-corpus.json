@@ -1,0 +1,43 @@
+[
+  {
+    "name": "baseline-minimal",
+    "source": "{\"schemaVersion\":1,\"id\":\"hash-corpus-baseline\",\"version\":1,\"name\":\"Hash corpus baseline\",\"description\":\"Baseline scenario for canonical hash compatibility.\",\"network\":\"testnet\",\"accounts\":[{\"id\":\"alice\",\"generate\":true,\"fund\":false}],\"assets\":[{\"id\":\"xlm\",\"type\":\"native\"}],\"steps\":[],\"assertions\":[{\"type\":\"accountMissing\",\"account\":\"alice\"}]}",
+    "expectedHash": "sha256:6cc8a8251d70161577070ae252a641642bfe9c14e248e236d0045036dcb9649a"
+  },
+  {
+    "name": "reordered-keys",
+    "source": "{\"assertions\":[{\"type\":\"accountMissing\",\"account\":\"alice\"}],\"steps\":[],\"assets\":[{\"type\":\"native\",\"id\":\"xlm\"}],\"accounts\":[{\"fund\":false,\"generate\":true,\"id\":\"alice\"}],\"network\":\"testnet\",\"description\":\"Baseline scenario for canonical hash compatibility.\",\"name\":\"Hash corpus baseline\",\"version\":1,\"id\":\"hash-corpus-baseline\",\"schemaVersion\":1}",
+    "expectedHash": "sha256:6cc8a8251d70161577070ae252a641642bfe9c14e248e236d0045036dcb9649a",
+    "sameAs": "baseline-minimal"
+  },
+  {
+    "name": "unicode-name-description-memo",
+    "source": "{\"schemaVersion\":1,\"id\":\"hash-corpus-unicode\",\"version\":1,\"name\":\"Hash corpus — café 🚀 日本\",\"description\":\"Naive façade — emoji 🚀 and CJK 日本.\",\"network\":\"testnet\",\"accounts\":[{\"id\":\"alice\",\"generate\":true,\"fund\":true}],\"assets\":[{\"id\":\"xlm\",\"type\":\"native\"}],\"steps\":[{\"id\":\"pay\",\"type\":\"payment\",\"from\":\"alice\",\"to\":\"alice\",\"asset\":\"xlm\",\"amount\":\"1\",\"memo\":\"café 🚀\"}],\"assertions\":[{\"type\":\"stepSucceeded\",\"step\":\"pay\"}]}",
+    "expectedHash": "sha256:d253620c758660adfe2ce9d58afd58666a5ec0d98ba9c9dee1ef247ea6de6b50"
+  },
+  {
+    "name": "decimal-1-0",
+    "source": "{\"schemaVersion\":1,\"id\":\"hash-corpus-decimal\",\"version\":1,\"name\":\"Decimal string forms\",\"description\":\"Amounts are opaque decimal strings.\",\"network\":\"testnet\",\"accounts\":[{\"id\":\"alice\",\"generate\":true,\"fund\":true}],\"assets\":[{\"id\":\"xlm\",\"type\":\"native\"}],\"steps\":[{\"id\":\"pay\",\"type\":\"payment\",\"from\":\"alice\",\"to\":\"alice\",\"asset\":\"xlm\",\"amount\":\"1.0\"}],\"assertions\":[{\"type\":\"stepSucceeded\",\"step\":\"pay\"}]}",
+    "expectedHash": "sha256:7142b39d1e3855bacc01dd9f62a3c5108dd3aaa33c46d39254d138b19b4b092d"
+  },
+  {
+    "name": "decimal-1-00",
+    "source": "{\"schemaVersion\":1,\"id\":\"hash-corpus-decimal\",\"version\":1,\"name\":\"Decimal string forms\",\"description\":\"Amounts are opaque decimal strings.\",\"network\":\"testnet\",\"accounts\":[{\"id\":\"alice\",\"generate\":true,\"fund\":true}],\"assets\":[{\"id\":\"xlm\",\"type\":\"native\"}],\"steps\":[{\"id\":\"pay\",\"type\":\"payment\",\"from\":\"alice\",\"to\":\"alice\",\"asset\":\"xlm\",\"amount\":\"1.00\"}],\"assertions\":[{\"type\":\"stepSucceeded\",\"step\":\"pay\"}]}",
+    "expectedHash": "sha256:ae1459f1edfcccc83244c7d5657a18e45bf8697853a950fb496a942e2de07241"
+  },
+  {
+    "name": "decimal-1-000",
+    "source": "{\"schemaVersion\":1,\"id\":\"hash-corpus-decimal\",\"version\":1,\"name\":\"Decimal string forms\",\"description\":\"Amounts are opaque decimal strings.\",\"network\":\"testnet\",\"accounts\":[{\"id\":\"alice\",\"generate\":true,\"fund\":true}],\"assets\":[{\"id\":\"xlm\",\"type\":\"native\"}],\"steps\":[{\"id\":\"pay\",\"type\":\"payment\",\"from\":\"alice\",\"to\":\"alice\",\"asset\":\"xlm\",\"amount\":\"1.000\"}],\"assertions\":[{\"type\":\"stepSucceeded\",\"step\":\"pay\"}]}",
+    "expectedHash": "sha256:6b8743a04d7060d5a9c4580ea5c9190ba6d668004c2055742b606d0726e8851f"
+  },
+  {
+    "name": "array-order-a",
+    "source": "{\"schemaVersion\":1,\"id\":\"hash-corpus-array-order\",\"version\":1,\"name\":\"Array order sensitivity\",\"description\":\"Step order changes the canonical hash.\",\"network\":\"testnet\",\"accounts\":[{\"id\":\"alice\",\"generate\":true,\"fund\":true}],\"assets\":[{\"id\":\"xlm\",\"type\":\"native\"}],\"steps\":[{\"id\":\"pay-one\",\"type\":\"payment\",\"from\":\"alice\",\"to\":\"alice\",\"asset\":\"xlm\",\"amount\":\"1\"},{\"id\":\"pay-two\",\"type\":\"payment\",\"from\":\"alice\",\"to\":\"alice\",\"asset\":\"xlm\",\"amount\":\"2\"}],\"assertions\":[{\"type\":\"stepSucceeded\",\"step\":\"pay-one\"},{\"type\":\"stepSucceeded\",\"step\":\"pay-two\"}]}",
+    "expectedHash": "sha256:03a5fdf1be90f0cc02283dc573e36fd41490cb7781d464e1efbbf05fca4eee4b"
+  },
+  {
+    "name": "array-order-b",
+    "source": "{\"schemaVersion\":1,\"id\":\"hash-corpus-array-order\",\"version\":1,\"name\":\"Array order sensitivity\",\"description\":\"Step order changes the canonical hash.\",\"network\":\"testnet\",\"accounts\":[{\"id\":\"alice\",\"generate\":true,\"fund\":true}],\"assets\":[{\"id\":\"xlm\",\"type\":\"native\"}],\"steps\":[{\"id\":\"pay-two\",\"type\":\"payment\",\"from\":\"alice\",\"to\":\"alice\",\"asset\":\"xlm\",\"amount\":\"2\"},{\"id\":\"pay-one\",\"type\":\"payment\",\"from\":\"alice\",\"to\":\"alice\",\"asset\":\"xlm\",\"amount\":\"1\"}],\"assertions\":[{\"type\":\"stepSucceeded\",\"step\":\"pay-one\"},{\"type\":\"stepSucceeded\",\"step\":\"pay-two\"}]}",
+    "expectedHash": "sha256:f0590901893232dec39b09a06aa0d0c7c46b3eba019830357c9c1ddbb74a3591"
+  }
+]

@@ -40,14 +40,5 @@ async function shutdown(signal: string): Promise<void> {
   return cleanupFailed ? 1 : 0;
 }
 
-  if (cleanupFailed) {
-    app.log.error("Shutdown cleanup failed — exiting with code 1");
-    process.exit(1);
-  }
-
-  app.log.info("Shutdown complete");
-  process.exit(0);
-}
-
 process.once("SIGTERM", () => { shutdown("SIGTERM").catch((err) => { app.log.error(err, "Fatal during SIGTERM shutdown"); process.exit(1); }); });
 process.once("SIGINT",  () => { shutdown("SIGINT").catch((err)  => { app.log.error(err, "Fatal during SIGINT shutdown");  process.exit(1); }); });

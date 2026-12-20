@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Account, Asset, Horizon, Transaction } from "@stellar/stellar-sdk";
+import { Account, Asset, Horizon, Keypair, Transaction } from "@stellar/stellar-sdk";
 import type { ValidatedScenario } from "../src/domain.js";
 import { createScenarioRegistry } from "../src/scenarios.js";
 import {
@@ -281,7 +281,7 @@ describe("StellarTestnetGateway Friendbot bounded retry", () => {
         fetch,
         sleep: async () => {},
       });
-      const bundledScenario = createScenarioRegistry().find("path-payment")!;
+      const bundledScenario = createScenarioRegistry().find("path-payment-strict-send")!;
       const scenario = {
         ...bundledScenario,
         assertions: bundledScenario.assertions.filter((assertion) => assertion.type !== "balanceEquals"),
@@ -289,7 +289,7 @@ describe("StellarTestnetGateway Friendbot bounded retry", () => {
 
       const execution = await gateway.execute(scenario);
 
-      expect(execution.steps.at(-1)).toMatchObject({ id: "pay-usdc-through-eur", status: "passed" });
+      expect(execution.steps.at(-1)).toMatchObject({ id: "pay-usdc-through-eur-strict-send", status: "passed" });
       expect(submittedTypes).toEqual([
         "changeTrust",
         "changeTrust",
@@ -298,7 +298,7 @@ describe("StellarTestnetGateway Friendbot bounded retry", () => {
         "payment",
         "manageSellOffer",
         "manageSellOffer",
-        "pathPaymentStrictReceive",
+        "pathPaymentStrictSend",
       ]);
       expect(submitted).toHaveBeenCalledTimes(8);
       expect(execution.assertions.every((assertion) => assertion.status === "passed")).toBe(true);
@@ -443,7 +443,7 @@ describe("StellarTestnetGateway Friendbot bounded retry", () => {
       const clock = new ControllableClock();
       const sleep = createFakeSleep(clock);
       const gateway = new StellarTestnetGateway("https://horizon.example", "https://friendbot.example", {
-        horizonRetry: { random: createSeededRandom(7) },
+        horizonRetry: { random: () => 1 },
         sleep,
       });
 
@@ -489,7 +489,8 @@ describe("StellarTestnetGateway Friendbot bounded retry", () => {
       expect(result.steps[0]).toMatchObject({ id: "payment", status: "passed", transactionHash: "transaction-hash" });
       expect(loadAccount).toHaveBeenCalledTimes(1);
       expect(submitTransaction).toHaveBeenCalledTimes(2);
-      expect(sleep).toHaveBeenCalledExactlyOnceWith(1_000);
+      expect(sleep).toHaveBeenCalledTimes(1);
+      expect(sleep).toHaveBeenCalledWith(1_000, expect.any(AbortSignal));
     });
 
     it("does not retry 400 client errors", async () => {
@@ -512,7 +513,7 @@ describe("StellarTestnetGateway Friendbot bounded retry", () => {
       const clock = new ControllableClock();
       const sleep = createFakeSleep(clock);
       const gateway = new StellarTestnetGateway("https://horizon.example", "https://friendbot.example", {
-        horizonRetry: { random: createSeededRandom(7) },
+        horizonRetry: { random: () => 1 },
         sleep,
       });
 
@@ -794,7 +795,7 @@ describe("StellarTestnetGateway Friendbot bounded retry", () => {
         friendbotRetry: {
           maxAttempts: 3,
           baseDelayMs: 1_000,
-          random: createSeededRandom(7),
+          random: () => 1,
         },
       },
     );
@@ -823,6 +824,85 @@ describe("StellarTestnetGateway Friendbot bounded retry", () => {
 
     await expect(gateway.fundAccount(publicKey, controller.signal)).rejects.toThrow("Already aborted");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  describe("Horizon retry cancellation during backoff", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    function paymentScenario(): ValidatedScenario {
+      return {
+        schemaVersion: 1,
+        id: "horizon-cancel-payment",
+        version: 1,
+        name: "Horizon cancellation payment",
+        description: "Verifies cancellation stops Horizon retries before the next request",
+        network: "testnet",
+        contentHash: "sha256:cancel",
+        accounts: [
+          { id: "alice", generate: true, fund: false },
+          { id: "bob", generate: true, fund: false },
+        ],
+        assets: [{ id: "xlm", type: "native" }],
+        steps: [{ id: "payment", type: "payment", from: "alice", to: "bob", asset: "xlm", amount: "1" }],
+        assertions: [],
+      };
+    }
+
+    function horizonError(status: number): Error {
+      return Object.assign(new Error(`HTTP ${status}`), { response: { status } });
+    }
+
+    it.each([1, 2, 3])("stops before request %i when aborted during Horizon backoff", async (failures) => {
+      const loadAccount = vi.spyOn(Horizon.Server.prototype, "loadAccount")
+        .mockRejectedValue(horizonError(503));
+      const fetchTimebounds = vi.spyOn(Horizon.Server.prototype, "fetchTimebounds")
+        .mockResolvedValue({ minTime: 1, maxTime: 2 });
+      const submitTransaction = vi.spyOn(Horizon.Server.prototype, "submitTransaction")
+        .mockResolvedValue({ hash: "transaction-hash", ledger: 1 } as Horizon.HorizonApi.SubmitTransactionResponse);
+
+      const clock = new ControllableClock();
+      const sleep = createFakeSleep(clock);
+      const gateway = new StellarTestnetGateway("https://horizon.example", "https://friendbot.example", {
+        horizonRetry: { maxRetries: 5, baseDelayMs: 1_000, random: () => 1 },
+        sleep,
+      });
+      const controller = new AbortController();
+      const promise = gateway.execute(paymentScenario(), { signal: controller.signal });
+      const expectedDelays = [1_000, 2_000, 4_000];
+
+      const flushUntilSleeps = async (count: number): Promise<void> => {
+        for (let attempt = 0; attempt < 100 && sleep.delays.length < count; attempt += 1) {
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(sleep.delays.length).toBe(count);
+      };
+
+      await flushUntilSleeps(1);
+      expect(sleep.delays).toEqual([expectedDelays[0]]);
+      for (let index = 1; index < failures; index += 1) {
+        clock.advance(expectedDelays[index - 1]);
+        await flushUntilSleeps(index + 1);
+        expect(sleep.delays).toEqual(expectedDelays.slice(0, index + 1));
+      }
+
+      const reason = new Error("Run cancelled during Horizon backoff");
+      controller.abort(reason);
+
+      await expect(promise).rejects.toMatchObject({
+        name: "SafeRunError",
+        report: expect.objectContaining({ code: "NETWORK_UNAVAILABLE" }),
+      });
+      expect(loadAccount).toHaveBeenCalledTimes(failures);
+      expect(fetchTimebounds).not.toHaveBeenCalled();
+      expect(submitTransaction).not.toHaveBeenCalled();
+    });
   });
 
   it("integrates bounded retries into scenario execution when accounts require funding", async () => {
@@ -1465,8 +1545,18 @@ describe("expected-failure path-payment fixtures", () => {
     balances: Record<string, Array<Record<string, unknown>>>,
   ) {
     vi.spyOn(Horizon.Server.prototype, "fetchTimebounds").mockResolvedValue({ minTime: 0, maxTime: 2_000_000_000 });
+    const keys = scenario.accounts.map(() => Keypair.random());
+    const keyByAccount = new Map(scenario.accounts.map((account, index) => [account.id, keys[index].publicKey()]));
+    vi.spyOn(Keypair, "random").mockImplementation((() => keys.shift()!) as typeof Keypair.random);
+    const balancesByKey: Record<string, Array<Record<string, unknown>>> = {};
+    const issuerKey = keyByAccount.get("issuer");
+    for (const account of scenario.accounts) {
+      balancesByKey[keyByAccount.get(account.id)!] = (balances[account.id] ?? []).map((entry) =>
+        entry.asset_issuer === "issuer" && issuerKey ? { ...entry, asset_issuer: issuerKey } : entry,
+      );
+    }
     vi.spyOn(Horizon.Server.prototype, "loadAccount").mockImplementation(async (key) =>
-      Object.assign(new Account(key, "1"), { balances: balances[key] ?? [] }) as unknown as Awaited<ReturnType<Horizon.Server["loadAccount"]>>,
+      Object.assign(new Account(key, "1"), { balances: balancesByKey[key] ?? [] }) as unknown as Awaited<ReturnType<Horizon.Server["loadAccount"]>>,
     );
     const submit = vi.spyOn(Horizon.Server.prototype, "submitTransaction").mockImplementation(async (transaction) => {
       const types = transaction.operations.map((operation) => operation.type);
@@ -1480,38 +1570,35 @@ describe("expected-failure path-payment fixtures", () => {
 
   it("fails strict-send below destMin with op_under_dest_min and unchanged issued balances", async () => {
     const scenario = fixture("path-payment-strict-send-below-dest-min");
-    const recipient = scenario.accounts.find((account) => account.id === "recipient")!;
-    const marketMaker = scenario.accounts.find((account) => account.id === "market-maker")!;
-    const usd = { code: "USD", issuer: "issuer" };
+    const usd = { code: "USDC", issuer: "issuer" };
     const balances = {
-      [recipient.publicKey!]: [issuedBalance(usd, "0")],
-      [marketMaker.publicKey!]: [issuedBalance(usd, "1000")],
+      recipient: [issuedBalance(usd, "0")],
+      "market-maker": [issuedBalance(usd, "100"), issuedBalance({ code: "EUR", issuer: "issuer" }, "100")],
     };
     setupExpectedFailure(scenario, { transaction: "tx_failed", operations: ["op_under_dest_min"] }, balances);
 
-    const execution = await new StellarTestnetGateway("https://horizon.example", "https://friendbot.example").execute(scenario);
+    const friendbotFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }));
+    const execution = await new StellarTestnetGateway("https://horizon.example", "https://friendbot.example", { fetch: friendbotFetch }).execute(scenario);
 
     const pathStep = execution.steps.find((step) => step.type === "pathPaymentStrictSend")!;
-    expect(pathStep).toMatchObject({ status: "failed" });
-    expect(pathStep.error).toMatchObject({ stellarTransactionCode: "tx_failed", stellarOperationCodes: ["op_under_dest_min"] });
+    expect(pathStep).toMatchObject({ status: "passed", stellarTransactionCode: "tx_failed", stellarOperationCodes: ["op_under_dest_min"] });
     expect(execution.assertions.find((assertion) => assertion.type === "stepFailedWith")).toMatchObject({ status: "passed" });
     const recipientBalance = execution.assertions.find((assertion) => assertion.type === "balanceEquals" && assertion.account === "recipient");
     expect(recipientBalance).toMatchObject({ status: "passed", actual: "0" });
-    const marketMakerBalance = execution.assertions.find((assertion) => assertion.type === "balanceEquals" && assertion.account === "market-maker");
-    expect(marketMakerBalance).toMatchObject({ status: "passed", actual: "1000" });
+    const marketMakerBalance = execution.assertions.find((assertion) => assertion.type === "balanceEquals" && assertion.account === "market-maker" && assertion.asset === "usdc");
+    expect(marketMakerBalance).toMatchObject({ status: "passed", actual: "100" });
   });
 
   it("fails path payment with no liquidity and continues past the expected failure", async () => {
     const scenario = fixture("path-payment-no-liquidity");
-    const recipient = scenario.accounts.find((account) => account.id === "recipient")!;
-    const usd = { code: "USD", issuer: "issuer" };
-    setupExpectedFailure(scenario, { transaction: "tx_failed", operations: ["op_no_issuer"] }, { [recipient.publicKey!]: [issuedBalance(usd, "0")] });
+    const usd = { code: "USDC", issuer: "issuer" };
+    setupExpectedFailure(scenario, { transaction: "tx_failed", operations: ["op_no_issuer"] }, { recipient: [issuedBalance(usd, "0")] });
 
-    const execution = await new StellarTestnetGateway("https://horizon.example", "https://friendbot.example").execute(scenario);
+    const friendbotFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }));
+    const execution = await new StellarTestnetGateway("https://horizon.example", "https://friendbot.example", { fetch: friendbotFetch }).execute(scenario);
 
     const pathStep = execution.steps.find((step) => step.type === "pathPaymentStrictReceive")!;
-    expect(pathStep).toMatchObject({ status: "failed" });
-    expect(pathStep.error).toMatchObject({ stellarTransactionCode: "tx_failed", stellarOperationCodes: ["op_no_issuer"] });
+    expect(pathStep).toMatchObject({ status: "passed", stellarTransactionCode: "tx_failed", stellarOperationCodes: ["op_no_issuer"] });
     expect(execution.assertions.find((assertion) => assertion.type === "stepFailedWith")).toMatchObject({ status: "passed" });
     const recipientBalance = execution.assertions.find((assertion) => assertion.type === "balanceEquals" && assertion.account === "recipient");
     expect(recipientBalance).toMatchObject({ status: "passed", actual: "0" });
@@ -1521,24 +1608,22 @@ describe("expected-failure path-payment fixtures", () => {
 
   it("fails path payment exceeding the destination trustline limit with op_line_full", async () => {
     const scenario = fixture("path-payment-trustline-limit-exceeded");
-    const recipient = scenario.accounts.find((account) => account.id === "recipient")!;
-    const marketMaker = scenario.accounts.find((account) => account.id === "market-maker")!;
-    const usd = { code: "USD", issuer: "issuer" };
+    const usd = { code: "USDC", issuer: "issuer" };
     const balances = {
-      [recipient.publicKey!]: [issuedBalance(usd, "0")],
-      [marketMaker.publicKey!]: [issuedBalance(usd, "1000")],
+      recipient: [issuedBalance(usd, "0")],
+      "market-maker": [issuedBalance(usd, "1000"), issuedBalance({ code: "EUR", issuer: "issuer" }, "1000")],
     };
     setupExpectedFailure(scenario, { transaction: "tx_failed", operations: ["op_line_full"] }, balances);
 
-    const execution = await new StellarTestnetGateway("https://horizon.example", "https://friendbot.example").execute(scenario);
+    const friendbotFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }));
+    const execution = await new StellarTestnetGateway("https://horizon.example", "https://friendbot.example", { fetch: friendbotFetch }).execute(scenario);
 
     const pathStep = execution.steps.find((step) => step.type === "pathPaymentStrictReceive")!;
-    expect(pathStep).toMatchObject({ status: "failed" });
-    expect(pathStep.error).toMatchObject({ stellarTransactionCode: "tx_failed", stellarOperationCodes: ["op_line_full"] });
+    expect(pathStep).toMatchObject({ status: "passed", stellarTransactionCode: "tx_failed", stellarOperationCodes: ["op_line_full"] });
     expect(execution.assertions.find((assertion) => assertion.type === "stepFailedWith")).toMatchObject({ status: "passed" });
     const recipientBalance = execution.assertions.find((assertion) => assertion.type === "balanceEquals" && assertion.account === "recipient");
     expect(recipientBalance).toMatchObject({ status: "passed", actual: "0" });
-    const marketMakerBalance = execution.assertions.find((assertion) => assertion.type === "balanceEquals" && assertion.account === "market-maker");
+    const marketMakerBalance = execution.assertions.find((assertion) => assertion.type === "balanceEquals" && assertion.account === "market-maker" && assertion.asset === "usdc");
     expect(marketMakerBalance).toMatchObject({ status: "passed", actual: "1000" });
   });
 });

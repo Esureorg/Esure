@@ -6,11 +6,12 @@ no executable code or credentials and are validated before Testnet access.
 
 ## Bundled Scenarios
 
-ESURE includes 23 bundled scenarios for Testnet integration testing:
+ESURE includes 30 bundled scenarios for Testnet integration testing:
 
 | Scenario ID | Purpose | Expected Result |
 | --- | --- | --- |
 | `xlm-payment` | Fund two accounts, transfer 5 XLM, verify balance change | Pass |
+| `account-missing` | Verify a generated account that is never funded is absent after a zero-operation scenario | Pass; account absent |
 | `issued-asset-payment` | Create TESTUSD trustline, issue 100 TESTUSD, verify balance | Pass |
 | `issued-asset-holder-transfer` | Issue 100 TESTUSD to a sender, who transfers 40 to a second holder | Pass |
 | `issued-asset-partial-redemption-transfer` | Redeem 30 of 100 TESTUSD, then transfer 20 of the remainder to another holder | Pass; holder balances are 50 and 20 |
@@ -19,18 +20,26 @@ ESURE includes 23 bundled scenarios for Testnet integration testing:
 | `insufficient-xlm-balance` | Attempt to send more XLM than available in account | Controlled `op_underfunded` failure |
 | `unfunded-destination` | Fund only the sender and pay a generated destination absent from the ledger | Controlled `tx_failed/op_no_destination` failure |
 | `payment-with-memo` | Send XLM with a text memo and verify it on the confirmed transaction | Pass |
+| `text-memo-28-byte-boundary` | Send XLM with a text memo at the maximum 28-byte UTF-8 boundary and verify it on the confirmed Testnet transaction | Pass on Testnet |
 | `multi-operation-transaction` | Execute trustline + payment atomically in single tx | Pass |
 | `trustline-limit-exceeded` | Attempt payment exceeding trustline limit | Controlled `op_line_full` failure |
 | `trustline-limit-exact` | Pay exactly the fractional trustline limit and verify the final balance | Pass |
 | `trustline-balance-reduction` | Attempt to lower an issued-asset trustline below its current balance | Controlled `op_invalid_limit` failure; balance unchanged |
 | `trustline-already-exists` | Multiple payments using existing trustline | Pass |
+| `trustline-removal` | Create an empty trustline and remove it by setting limit to zero | Pass |
+| `trustlines-without-selling-balance` | Offer with trustlines but no issued selling balance | Controlled `op_underfunded` failure |
 | `basic-payment-with-checks` | Send XLM and verify both accounts exist | Pass |
 | `minimum-xlm-payment` | Send minimum viable XLM (1 stroop) | Pass |
 | `minimum-issued-asset-payment` | Transfer the smallest issued-asset unit between holders | Pass; sender and recipient balances are exact |
-| `path-payment` | Create EUR/XLM and USDC/EUR offers and send XLM through EUR to deliver USDC | Pass on Testnet |
-| `strict-send-below-dest-min` | Strict-send XLM through isolated EUR liquidity with a `destMin` the offers cannot meet | Controlled `op_under_dest_min` failure; issued balances unchanged |
+| `same-code-different-issuers` | Verify assets with the same code but different issuers are treated independently | Pass; issuers kept independent |
+| `path-payment-direct` | Direct XLM to USDC path payment with an empty path, verifying the recipient receives the destination amount | Pass on Testnet |
+| `path-payment-missing-trustline` | Create valid Testnet offers but omit the recipient destination-asset trustline so a path payment fails before crediting the destination asset | Controlled failure before destination credit |
 | `path-payment-no-liquidity` | Path payment between freshly generated issued assets with no offers | Controlled no-liquidity failure; recipient balance unchanged; scenario continues |
+| `path-payment-sendmax-exceeded` | Strict-receive path payment where `sendMax` cannot cover the required source amount | Controlled `op_too_few_offers` failure |
 | `path-payment-trustline-limit-exceeded` | Path conversion delivering more than the destination trustline limit | Controlled `op_line_full` failure; destination balance unchanged |
+| `path-payment-strict-send` | Create two Testnet orderbook offers and route a fixed XLM send amount through EUR to deliver test-issued USDC via strict send | Pass on Testnet |
+| `path-payment-strict-send-below-dest-min` | Strict-send XLM through isolated EUR liquidity with a `destMin` the offers cannot meet | Controlled `op_under_dest_min` failure; issued balances unchanged |
+| `recovery-after-expected-failure` | Attempt an asset payment without a trustline (fails), create the trustline, then retry the payment (succeeds) | Pass; execution continues after the matched expected failure |
 
 These scenarios demonstrate XLM transfers, issued assets, trustline management,
 expected failure handling, and multi-step transaction flows that Stellar developers

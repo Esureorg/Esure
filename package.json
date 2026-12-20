@@ -5,6 +5,10 @@
   "description": "Esure: Test with confidence. Build on Stellar.",
   "scripts": {
     "check": "npm run check --workspace=esure-backend && npm run check --workspace=esure-frontend && npm run check --workspace=esure-cli",
+    "check:scenarios": "tsx scripts/validate-scenarios.ts",
+    "check:scenarios:json": "tsx scripts/validate-scenarios.ts --json",
+    "check:scenario-hashes": "tsx esure-backend/scripts/verify-scenario-hash-corpus.ts",
+    "doctor": "npm run doctor --workspace=esure-cli",
     "stack": "concurrently \"npm run dev --workspace=esure-backend\" \"npm run dev --workspace=esure-frontend\""
   },
   "devDependencies": {
