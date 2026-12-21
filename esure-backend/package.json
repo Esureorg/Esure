@@ -100,7 +100,7 @@
     "db:generate-fixture-manifest": "tsx scripts/generate-fixture-manifest.ts"
   },
   "dependencies": {
-    "@stellar/stellar-sdk": "^16.2.0",
+    "@stellar/stellar-sdk": "^17.5.0",
     "ajv": "^8.20.0",
     "fastify": "^5.11.2",
     "pg": "^8.16.3",
