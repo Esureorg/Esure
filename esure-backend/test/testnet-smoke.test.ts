@@ -19,7 +19,7 @@ describe.runIf(live)("real Stellar Testnet smoke", () => {
   beforeAll(async () => app.ready());
   afterAll(async () => app.close());
 
-  for (const scenarioId of ["xlm-payment", "issued-asset-payment", "missing-trustline", "payment-with-memo", "unfunded-destination", "trustline-limit-exact", "trustline-balance-reduction", "path-payment-sendmax-exceeded"] as const) {
+  for (const scenarioId of ["xlm-payment", "issued-asset-payment", "missing-trustline", "payment-with-memo", "unfunded-destination", "trustline-limit-exact", "trustline-balance-reduction", "path-payment-sendmax-exceeded", "path-payment-strict-send-below-dest-min", "offer-self-crossing", "offer-replacement", "authorized-trustline-clawback"] as const) {
     it(`executes ${scenarioId} through the public API`, async () => {
       const started = await app.inject({
         method: "POST",
@@ -58,6 +58,7 @@ describe.runIf(live)("real Stellar Testnet smoke", () => {
           expect.objectContaining({ type: "stepSucceeded", status: "passed", actual: true }),
           expect.objectContaining({ type: "stepSucceeded", status: "passed", actual: true }),
           expect.objectContaining({ type: "transactionConfirmed", status: "passed", actual: true }),
+          expect.objectContaining({ type: "trustlineLimitEquals", status: "passed", expected: "100.1234567", actual: "100.1234567" }),
           expect.objectContaining({ type: "balanceEquals", status: "passed", expected: "100.1234567", actual: "100.1234567" }),
         ]);
       }
@@ -71,8 +72,8 @@ describe.runIf(live)("real Stellar Testnet smoke", () => {
       }
       if (scenarioId === "path-payment-sendmax-exceeded") {
         expect(report.steps).toContainEqual(expect.objectContaining({
-          id: "pay-path-sendmax-exceeded",
-          status: "failed",
+          id: "pay-usdc-exceeding-sendmax",
+          status: "passed",
           stellarTransactionCode: "tx_failed",
           stellarOperationCodes: ["op_too_few_offers"],
         }));
@@ -87,6 +88,64 @@ describe.runIf(live)("real Stellar Testnet smoke", () => {
           status: "passed",
           expected: "0",
           actual: "0",
+          account: "recipient",
+        }));
+      }
+      if (scenarioId === "path-payment-strict-send-below-dest-min") {
+        expect(report.steps).toContainEqual(expect.objectContaining({
+          id: "pay-usdc-below-dest-min",
+          status: "passed",
+          stellarTransactionCode: "tx_failed",
+          stellarOperationCodes: ["op_under_dest_min"],
+        }));
+        expect(report.assertions).toContainEqual(expect.objectContaining({
+          type: "balanceEquals",
+          status: "passed",
+          expected: "0",
+          actual: "0",
+          account: "recipient",
+        }));
+      }
+      if (scenarioId === "offer-self-crossing") {
+        expect(report.steps).toContainEqual(expect.objectContaining({
+          id: "market-maker-crosses-own-offer",
+          status: "passed",
+          stellarTransactionCode: "tx_failed",
+          stellarOperationCodes: ["op_too_few_offers"],
+        }));
+      }
+      if (scenarioId === "offer-replacement") {
+        expect(report.assertions).toContainEqual(expect.objectContaining({
+          type: "offerMatches",
+          status: "passed",
+          expected: { amount: "40", price: "2.5" },
+          actual: { amount: "40", price: "2.5" },
+        }));
+        expect(report.assertions).toContainEqual(expect.objectContaining({
+          type: "offerCountEquals",
+          status: "passed",
+          expected: 1,
+          actual: 1,
+        }));
+        expect(report.assertions).toContainEqual(expect.objectContaining({
+          type: "balanceEquals",
+          status: "passed",
+          expected: "60",
+          actual: "60",
+        }));
+      }
+      if (scenarioId === "authorized-trustline-clawback") {
+        expect(report.assertions).toContainEqual(expect.objectContaining({
+          type: "trustlineAuthorized",
+          status: "passed",
+          expected: false,
+          actual: false,
+        }));
+        expect(report.assertions).toContainEqual(expect.objectContaining({
+          type: "balanceEquals",
+          status: "passed",
+          expected: "6",
+          actual: "6",
         }));
       }
       const downloaded = await app.inject({ method: "GET", url: `/api/v1/runs/${report.id}/report` });

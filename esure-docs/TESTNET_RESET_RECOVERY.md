@@ -61,6 +61,14 @@ npm run build
 node dist/cli.js run ./my-scenario.yaml --output json > report-after-reset.json
 ```
 
+## Retrying failed runs
+
+Transient backend or Horizon restarts do not require new accounts. Retry the same run after confirming the network is healthy:
+
+1. Confirm Testnet health through the Horizon health endpoint above.
+2. Resubmit the run with the same scenario definition and saved inputs.
+3. Compare the retried report with the failed one; only network-category errors should disappear.
+
 ## Preserving offline reports
 
 Esure reports are JSON documents and can be safely stored offline:
@@ -101,8 +109,88 @@ If several consecutive runs fail with consistent network errors:
 3. Wait 10-15 minutes, as Testnet may be recovering from an outage
 4. Retry a simple bundled scenario like `xlm-payment` to isolate your scenario definition from network issues
 
+## Soroban fixture recovery
+
+This section applies once the Soroban contract fixture support described in
+`esure-contracts/DESIGN.md` is implemented. It does not affect classic
+scenarios today.
+
+### Why contract fixtures need separate recovery steps
+
+Classic scenarios regenerate all accounts on every run, so a Testnet reset
+requires no manual action. Soroban fixtures add on-network state (uploaded WASM
+code and a deployed contract instance) that a reset destroys. The harness
+detects this automatically and fails the run before making any invocation, but
+an operator may need to understand what happened and confirm that the next run
+will recover.
+
+### Stale-fixture error codes
+
+When the harness detects that a previously deployed contract is no longer valid,
+the run report contains one of two error codes:
+
+| Code | Meaning | Retryable |
+| --- | --- | --- |
+| `fixture_stale` | The network epoch changed, the latest ledger regressed, or the contract instance / WASM code is missing. The network was likely reset, or the contract's storage TTL expired. | Yes — rerun to deploy a fresh instance. |
+| `fixture_digest_mismatch` | The local artifact bytes or the on-network code hash do not match the published digest. The artifact is corrupted or the wrong version was resolved. | No — a maintainer must publish a corrected artifact. |
+
+### Recovery steps for `fixture_stale`
+
+A `fixture_stale` error means the network state the fixture relied on is gone.
+Because the default deployment model is run-scoped (each run deploys its own
+instance), recovery is the same as for classic scenarios:
+
+1. Confirm the network reset using the official sources in
+   [Official network status](#official-network-status).
+2. Resubmit the scenario — the harness will deploy a fresh contract instance
+   automatically, exactly as it would for a first run.
+3. Verify that the new run completes and that transaction and event links
+   resolve on Horizon.
+
+No manual contract deployment or maintainer action is required for the default
+run-scoped model.
+
+### Recovery steps for `fixture_digest_mismatch`
+
+A `fixture_digest_mismatch` error means the artifact itself is suspect and
+the run will not retry automatically:
+
+1. Do not rerun until the cause is identified — repeated runs will keep failing.
+2. Check whether the artifact file on disk matches the published SHA-256 digest
+   recorded in the artifact metadata.
+3. If the artifact is corrupted, re-download it from the published release.
+4. If the published digest itself is wrong, file an issue with the
+   `esure-contracts` maintainers. Do not modify artifact bytes to match a
+   mismatched digest.
+5. Once the correct artifact is in place, rerun the scenario.
+
+### Stale fixture checks the harness runs before each invocation
+
+The harness runs these checks in order and stops at the first failure (see
+[esure-contracts/FIXTURE_IDENTITY.md](../esure-contracts/FIXTURE_IDENTITY.md#validation-gates-for-stale-fixture-references)
+for the full gate specification):
+
+1. Scenario input contains no literal contract IDs or WASM hashes (offline,
+   schema validation).
+2. The local artifact digest matches the published record (before any network
+   call).
+3. The recorded network epoch matches the current Testnet epoch (reset
+   detection).
+4. The contract instance and WASM code are present on-network (TTL / reset
+   check).
+5. The on-network code hash matches the artifact digest after deployment.
+
+### Contract IDs in old reports after a reset
+
+Contract IDs recorded in historical reports will no longer resolve on-network
+after a Testnet reset, the same as transaction hashes described in
+[Preserving offline reports](#preserving-offline-reports). The report itself
+remains accurate as a historical record; only the live network references become
+stale.
+
 ## See also
 
 - [Scenario Schema](./SCENARIOS.md) — Scenario definition format and validation
 - [Backend API](./API.md) — Run creation, status polling, and report endpoints
 - [System Architecture](./ARCHITECTURE.md) — How Esure runs scenarios and persists reports
+- [Fixture Identity and Reset Behavior](../esure-contracts/FIXTURE_IDENTITY.md) — How the harness detects resets and validates contract fixture state

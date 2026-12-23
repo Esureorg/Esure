@@ -1,0 +1,150 @@
+schemaVersion: 1
+id: path-payment-multi-hop
+version: 1
+name: XLM to USDC via EUR and GBP (multi-hop strict-send)
+description: >
+  Route a fixed XLM send amount through two intermediate assets (EUR then GBP)
+  to deliver test-issued USDC via strict send. Exercises a two-element path
+  array and validates schema-to-operation mapping for multi-hop routes.
+  All accounts and assets are isolated Testnet-only; no Mainnet or real values.
+network: testnet
+accounts:
+  - id: sender
+    generate: true
+    fund: true
+  - id: mm-eur
+    generate: true
+    fund: true
+  - id: mm-gbp
+    generate: true
+    fund: true
+  - id: recipient
+    generate: true
+    fund: true
+  - id: issuer
+    generate: true
+    fund: true
+assets:
+  - id: xlm
+    type: native
+  - id: eur
+    type: issued
+    code: EUR
+    issuer: issuer
+  - id: gbp
+    type: issued
+    code: GBP
+    issuer: issuer
+  - id: usdc
+    type: issued
+    code: USDC
+    issuer: issuer
+steps:
+  # ── Trustlines ──────────────────────────────────────────────────────────────
+  # mm-eur holds EUR (buys XLM) and GBP (sells EUR)
+  - id: mm-eur-trusts-eur
+    type: changeTrust
+    account: mm-eur
+    asset: eur
+    limit: "1000"
+  - id: mm-eur-trusts-gbp
+    type: changeTrust
+    account: mm-eur
+    asset: gbp
+    limit: "1000"
+  # mm-gbp holds GBP (buys EUR) and USDC (sells GBP)
+  - id: mm-gbp-trusts-gbp
+    type: changeTrust
+    account: mm-gbp
+    asset: gbp
+    limit: "1000"
+  - id: mm-gbp-trusts-usdc
+    type: changeTrust
+    account: mm-gbp
+    asset: usdc
+    limit: "1000"
+  - id: recipient-trusts-usdc
+    type: changeTrust
+    account: recipient
+    asset: usdc
+    limit: "1000"
+  # ── Fund market makers from issuer ─────────────────────────────────────────
+  - id: issuer-funds-mm-eur-eur
+    type: payment
+    from: issuer
+    to: mm-eur
+    asset: eur
+    amount: "500"
+  - id: issuer-funds-mm-eur-gbp
+    type: payment
+    from: issuer
+    to: mm-eur
+    asset: gbp
+    amount: "500"
+  - id: issuer-funds-mm-gbp-gbp
+    type: payment
+    from: issuer
+    to: mm-gbp
+    asset: gbp
+    amount: "500"
+  - id: issuer-funds-mm-gbp-usdc
+    type: payment
+    from: issuer
+    to: mm-gbp
+    asset: usdc
+    amount: "500"
+  # ── Orderbook offers ────────────────────────────────────────────────────────
+  # Leg 1: mm-eur sells EUR for XLM at 1:1
+  - id: offer-eur-for-xlm
+    type: manageSellOffer
+    account: mm-eur
+    sellingAsset: eur
+    buyingAsset: xlm
+    amount: "200"
+    price: "1"
+  # Leg 2: mm-eur sells GBP for EUR at 1:1
+  - id: offer-gbp-for-eur
+    type: manageSellOffer
+    account: mm-eur
+    sellingAsset: gbp
+    buyingAsset: eur
+    amount: "200"
+    price: "1"
+  # Leg 3: mm-gbp sells USDC for GBP at 1:1
+  - id: offer-usdc-for-gbp
+    type: manageSellOffer
+    account: mm-gbp
+    sellingAsset: usdc
+    buyingAsset: gbp
+    amount: "200"
+    price: "1"
+  # ── Multi-hop strict-send payment ───────────────────────────────────────────
+  # Send exactly 3 XLM; route: XLM → EUR → GBP → USDC
+  # At 1:1:1:1 rates the recipient receives exactly 3 USDC.
+  # destMin: "1" gives the route room to absorb any Testnet spread while still
+  # enforcing that at least some USDC arrives.
+  - id: multi-hop-strict-send
+    type: pathPaymentStrictSend
+    from: sender
+    to: recipient
+    sendAsset: xlm
+    sendAmount: "3"
+    destAsset: usdc
+    destMin: "1"
+    path:
+      - eur
+      - gbp
+assertions:
+  - type: stepSucceeded
+    step: multi-hop-strict-send
+  - type: transactionConfirmed
+    step: multi-hop-strict-send
+  - type: trustlineExists
+    account: recipient
+    asset: usdc
+  # Recipient must have received at least destMin USDC; at 1:1 rates this is 3.
+  # balanceChangedBy uses a signed delta — positive means balance increased.
+  - type: balanceChangedBy
+    account: recipient
+    asset: usdc
+    amount: "3"

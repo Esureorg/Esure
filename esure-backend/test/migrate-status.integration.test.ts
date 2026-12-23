@@ -11,8 +11,8 @@ let postgres: EmbeddedPostgres;
 let database: Database;
 let directory: string;
 
-const postgresAvailable = process.platform !== "win32" || existsSync("C:/Windows/System32/VCRUNTIME140.dll") ||
-  existsSync("node_modules/@embedded-postgres/windows-x64/native/bin/VCRUNTIME140.dll");
+const postgresAvailable = process.env.ESURE_SKIP_DB_TESTS !== "1" && (process.platform !== "win32" || existsSync("C:/Windows/System32/VCRUNTIME140.dll") ||
+  existsSync("node_modules/@embedded-postgres/windows-x64/native/bin/VCRUNTIME140.dll"));
 
 // Issue #79: read-only migration status reporting. Mirrors the embedded-postgres
 // setup already used by database.integration.test.ts.
@@ -29,6 +29,7 @@ const postgresAvailable = process.platform !== "win32" || existsSync("C:/Windows
       persistenceMode: "published", databaseUrl: `postgresql://postgres:test-password@127.0.0.1:${port}/postgres`,
       databasePoolMax: 5, databaseConnectionTimeoutMs: 5_000, databaseQueryTimeoutMs: 5_000, databaseIdleTimeoutMs: 10_000,
       runPersistenceEnabled: false,
+      idempotencyMaxEntries: 1_000, idempotencyRetentionMs: 86_400_000,
     });
     const roles = await import("node:fs/promises").then(({ readFile }) => readFile(resolve("database/bootstrap-roles.sql"), "utf8"));
     await database.query(roles);

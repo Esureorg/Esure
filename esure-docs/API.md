@@ -36,7 +36,11 @@ Note that JSON Schema alone cannot express all semantic constraints (such as exa
 ### `GET /api/v1/scenarios`
 
 Supports conditional GET via deterministic `ETag` and `Cache-Control: no-cache` headers.
-When an `If-None-Match` header matches the current catalogue fingerprint, returns `304 Not Modified` with an empty body.
+For ETag-enabled GET resources, `If-None-Match` accepts a bounded list of up to
+32 entity tags (within an 8 KiB header), weak tags, or the wildcard `*`.
+Weak and strong tags use weak comparison for these GET requests. Malformed or
+over-limit values do not match; a matching validator returns `304 Not Modified`
+with an empty body.
 
 ```json
 {
@@ -66,6 +70,35 @@ Returns the public scenario definition or `404` when it is unavailable.
 
 These read-only routes require explicitly enabled PostgreSQL published mode.
 Public scenario create, update, archive, and delete routes remain disabled.
+
+### Exact-version scenario execution flow
+
+1. **Discover scenarios or paginated version history:**
+
+```bash
+curl -s http://localhost:3001/api/v1/scenarios
+curl -s "http://localhost:3001/api/v1/scenarios/issued-asset-payment/versions?limit=20&cursor=2"
+```
+
+When published persistence mode is disabled, `/versions` and `/versions/{version}` return `503 PERSISTENCE_REQUIRED`. When a scenario has no matching entries, `/versions` returns `404 SCENARIO_NOT_FOUND`.
+
+2. **Inspect or export an exact version (published mode):**
+
+```bash
+curl -s http://localhost:3001/api/v1/scenarios/issued-asset-payment/versions/1
+```
+
+3. **Execute an exact version:**
+
+```bash
+curl -s -X POST http://localhost:3001/api/v1/runs \
+  -H "content-type: application/json" \
+  -d '{"scenarioId":"issued-asset-payment","scenarioVersion":1,"inputs":{}}'
+```
+
+4. **Missing or mismatched version responses:**
+- In published mode, requesting a non-existent `scenarioVersion` returns `404 SCENARIO_VERSION_NOT_FOUND`.
+- In disabled (bundled) mode, requesting a `scenarioVersion` that differs from the bundled version returns `409 SCENARIO_VERSION_MISMATCH`.
 
 ## Start a run
 
@@ -142,9 +175,10 @@ request.
 
 ### Capacity
 
-If the store already holds 1000 entries, a new key returns
-`503 IDEMPOTENCY_CAPACITY`. Retry after existing entries expire (24 hours) or
-use a key that is already stored.
+The process-local store defaults to 1000 entries and can be configured from
+1 to 100000 with `IDEMPOTENCY_MAX_ENTRIES`. If it is full, a new key returns
+`503 IDEMPOTENCY_CAPACITY`. Retry after existing entries expire or use a key
+that is already stored.
 
 ### Process restart
 
@@ -154,13 +188,14 @@ deduplicated against the pre-restart run.
 
 ### Expired reports
 
-Default in-memory run report retention is 1 hour (`RUN_RETENTION_MS`), while
-idempotency entries last 24 hours. A replay within the idempotency window but
-after the report has expired returns the existing run metadata, but the report
-may no longer be retrievable: `GET /api/v1/runs/{runId}/report` returns `404`
-when the run is unknown and `409` when the run is not complete. Clients that
-need the report should download it promptly after completion rather than rely
-on replay.
+Idempotency entries default to 24 hours and can be configured from 1 minute to
+7 days with `IDEMPOTENCY_RETENTION_MS`. This window is independent of run report
+retention (`RUN_RETENTION_MS`), which defaults to 1 hour and is bounded to at
+most 24 hours. A replay within the idempotency window but after the report has
+expired returns the existing run metadata, but the report may no longer be
+retrievable: `GET /api/v1/runs/{runId}/report` returns `404` when the run is
+unknown and `409` when the run is not complete. Clients that need the report
+should download it promptly after completion rather than rely on replay.
 
 ### Multi-instance deployments
 
@@ -217,23 +252,62 @@ returns `409`.
 
 Errors must not expose secret keys, raw internal exceptions, or configuration.
 
-## Initial error codes
+## Error codes
 
-- `INVALID_REQUEST`
-- `INVALID_SCENARIO`
-- `SCENARIO_NOT_FOUND`
-- `RUN_NOT_FOUND`
-- `RUN_NOT_COMPLETE`
-- `NETWORK_UNAVAILABLE`
-- `FRIENDBOT_UNAVAILABLE`
-- `TRANSACTION_FAILED`
-- `ASSERTION_FAILED`
-- `RATE_LIMITED`
-- `SCENARIO_VERSION_NOT_FOUND`
-- `SCENARIO_VERSION_MISMATCH`
-- `IDEMPOTENCY_CONFLICT`
-- `IDEMPOTENCY_CAPACITY`
-- `INTERNAL_ERROR`
+Codes are grouped by where they surface. HTTP envelope codes are returned on
+the failing request; run error codes appear inside the report `error` object of
+a terminal run. Retry guidance for Testnet service issues is summarised in the
+[docs troubleshooting guide](./README.md#troubleshooting).
+
+### HTTP envelope codes
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `INVALID_REQUEST` | 400 | Body, headers, or query parameters failed request-level validation |
+| `INVALID_SCENARIO` | 400 | Scenario definition violated a semantic constraint |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | Request content type is not JSON or YAML |
+| `SCENARIO_NOT_FOUND` | 404 | Requested scenario is unavailable |
+| `SCENARIO_VERSION_NOT_FOUND` | 404 | Requested published scenario version is unavailable |
+| `RUN_NOT_FOUND` | 404 | Requested run is unknown or its retained report expired |
+| `SCENARIO_VERSION_MISMATCH` | 409 | Requested version does not match the bundled catalogue version |
+| `IDEMPOTENCY_CONFLICT` | 409 | `Idempotency-Key` reused with a different request body |
+| `RUN_NOT_COMPLETE` | 409 | Report requested before the run reached a terminal status |
+| `RATE_LIMITED` | 429 | Request rate exceeded the configured window; honour `Retry-After` |
+| `IDEMPOTENCY_CAPACITY` | 503 | Idempotency store reached its entry cap; retry later or omit the key |
+| `PERSISTENCE_REQUIRED` | 503 | Route needs `PERSISTENCE_MODE=published` |
+| `DATABASE_UNAVAILABLE` | 503 | Published catalogue database is temporarily unavailable |
+| `CATALOGUE_INTEGRITY_ERROR` | 503 | Published catalogue failed its integrity check |
+| `INTERNAL_ERROR` | 500 | Unexpected server-side failure; details are sanitized |
+
+Rate-limited responses (except the liveness endpoint) include `X-RateLimit-Limit`,
+`X-RateLimit-Remaining`, and `X-RateLimit-Reset`. The reset header is the
+integer number of seconds until the client's fixed-window boundary, not an
+absolute timestamp. At the boundary the expired window is replaced before the
+request is counted, and the response reports the duration of the new window.
+
+### Run error codes
+
+These appear as `error.code` inside a terminal run report or a failed
+`POST /api/v1/runs` response. The `retryable` flag accompanies each one.
+
+| Code | Category | Retryable | Meaning |
+| --- | --- | --- | --- |
+| `NETWORK_UNAVAILABLE` | network | Yes | Stellar network execution failed during a step |
+| `FRIENDBOT_UNAVAILABLE` | network | Yes | Friendbot funding request timed out or failed |
+| `HORIZON_UNAVAILABLE` | network | Yes | Horizon submission, lookup, or account load timed out |
+| `STELLAR_TRANSACTION_FAILED` | stellar | Varies | Stellar rejected a transaction; see the result code reference below |
+| `ASSERTION_FAILED` | stellar | No | An assertion observed a value that did not match its expectation |
+| `RUNNER_AT_CAPACITY` | capacity | Yes | No free run slots; response carries `Retry-After: 5` |
+| `SERVER_DRAINING` | capacity | Yes | Graceful shutdown in progress; response carries `Retry-After: 60` |
+| `STEP_TIMEOUT` | timeout | Yes | A step exceeded `STEP_TIMEOUT_MS` |
+| `RUN_TIMEOUT` | timeout | Yes | The run exceeded `RUN_TIMEOUT_MS` |
+| `OPTIMISTIC_CONCURRENCY_CONFLICT` | internal | Yes | Persisted run state was modified by another writer |
+| `SERVER_SHUTDOWN` | internal | Yes | Run cancelled by server shutdown or marked failed by orphan cleanup |
+| `ORPHANED_RUN` | internal | No | Persisted run marked failed by the operator cleanup tool after a process exit |
+| `INTERNAL_ERROR` | internal | No | Unexpected execution failure with sanitized details |
+
+Codes not listed here should be treated as opaque; clients must ignore unknown
+additive codes and unknown fields per the format compatibility policy.
 
 ## Report field reference
 
@@ -374,7 +448,7 @@ If the run status is `failed`, an `error` object may be present:
 
 ```json
 {
-  "code": "TRANSACTION_FAILED",
+  "code": "STELLAR_TRANSACTION_FAILED",
   "message": "Step 'submit-payment' failed with Stellar error tx_failed / op_underfunded",
   "category": "stellar",
   "retryable": true,
@@ -400,3 +474,27 @@ All numeric amounts (balances, transaction values, fees) are represented as deci
 - ✗ Incorrect: `"amount": 100, "expected": 25.5`
 
 Decimal strings follow Stellar's stroop representation (at most 7 fractional digits).
+
+## Adding Stellar Error Interpretations
+
+Esure maps low-level Stellar Horizon and XDR transaction/operation result codes to developer-friendly explanations in `esure-backend/src/stellar-error-interpreter.ts`. When adding support for a new protocol error code, follow this repeatable workflow:
+
+### 1. Authoritative Code Lookup
+- Look up the exact canonical result code name (for example `tx_bad_seq`, `op_underfunded`, or `op_no_trust`) in the [Stellar Horizon Transaction Result Codes](https://developers.stellar.org/docs/data/horizon/api-reference/errors/result-codes/transactions) and [Operation Result Codes](https://developers.stellar.org/docs/data/horizon/api-reference/errors/result-codes/operations) references.
+- Confirm whether the code is transaction-level (`TRANSACTION_CODE_INTERPRETATIONS`) or operation-level (`OPERATION_CODE_INTERPRETATIONS`) and match the exact snake_case identifier emitted by Stellar Horizon on Testnet.
+
+### 2. Retryability Evidence
+- Set `retryable: true` only when re-submitting or refreshing transient state (such as sequence numbers, time bounds, or Testnet Friendbot funding) can resolve the failure without changing the scenario's fundamental authorization or structural validity.
+- Set `retryable: false` for deterministic validation, signature, or authorization errors (such as `tx_bad_auth`, `tx_missing_operation`, or invalid asset parameters) where blind retries will always fail.
+- Document the rationale in the `causes` array so callers know why the error is or is not retryable.
+
+### 3. Explanation and Suggestion Style
+- Keep `summary` concise (2–6 words, no trailing period) and `explanation` in plain English focused on what happened on Stellar Testnet.
+- Write `suggestions` as actionable, imperative steps scoped strictly to **Stellar Testnet** workflows (for example, funding via Friendbot or updating Testnet trustlines). Never reference Mainnet, real-value assets, or secret seeds.
+- Never include raw secret keys, account seeds, or sensitive tokens in `summary`, `explanation`, `causes`, or `suggestions`.
+
+### 4. Required Unit Coverage
+- Add or update unit tests in `esure-backend/test/` verifying:
+  - Direct lookup of the new transaction or operation code returns the expected `summary`, `retryable` flag, non-empty `causes`, and actionable `suggestions`.
+  - Combined transaction + operation failure formatting produces a clear human-readable message without exposing secrets.
+  - Unknown/unmapped fallback codes continue to degrade gracefully.

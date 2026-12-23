@@ -46,7 +46,7 @@ Artifact identity is network-independent and is never invalidated by a reset.
 | --- | --- | --- |
 | `runId` | `<uuid>` | Owning run. |
 | `networkPassphrase` | `Test SDF Network ; September 2015` | Must equal the configured Testnet passphrase. |
-| `networkEpoch` | see [Reset detection](#reset-detection) | Network instance the deployment belongs to. |
+| `networkEpoch` | see [Network epoch derivation](#network-epoch-derivation) | Network instance the deployment belongs to. |
 | `wasmHash` | `<64 hex>` | On-network installed code hash; must match `wasmSha256`. |
 | `contractId` | `C...` | Strkey contract address. |
 | `deployLedger` | `123456` | Ledger sequence of the deployment transaction. |
@@ -65,21 +65,53 @@ WASM bytes, secret keys, or the deployer's signing material.
 - A deployment identity recorded under one binding must never be used to
   invoke, read, or assert against a contract under another binding.
 
+## Network epoch derivation
+
+The `networkEpoch` identifies a specific network instance and is used to
+detect Testnet resets. It must be:
+
+- **Derived from public, read-only network facts** — no transaction submission.
+- **Stable across the lifetime of a network instance** — does not change between
+  ledgers on the same chain.
+- **Different after every reset** — a reset produces a new genesis or early
+  anchor ledger that the harness can read.
+
+### Derivation procedure
+
+1. Query the RPC or Horizon for the **hash of ledger sequence 2** (the
+   second ledger after genesis). This ledger always exists on a live Testnet,
+   is immutable once closed, and changes after every reset because genesis
+   parameters differ.
+2. Encode the result as `epoch:<hex-ledger-hash>` (64 hex characters,
+   lower-case). Example: `epoch:a3f1...c8d2`.
+3. Store this value as `networkEpoch` in deployment identity at the time of
+   deployment.
+4. Before reusing any recorded deployment, re-query ledger 2 and compare. A
+   different hash means a different network instance; treat as reset detected.
+
+If ledger 2 is unavailable (network initializing, RPC error), the harness
+fails the run with `simulation_unavailable` and does not deploy or invoke.
+
+**Fallback**: If the RPC provider does not support ledger-hash queries, the
+harness falls back to the Horizon `/fee_stats` or genesis-protocol information
+(e.g., `network_passphrase` + `protocol_version` combination). This fallback
+is less precise and may miss resets that preserve the same protocol version;
+document the limitation in the run report when the fallback is used by
+including `"epochSource": "fallback"` in deployment identity.
+
 ## Reset detection
 
-The harness should treat a reset as detected when any of the following holds,
+The harness treats a reset as detected when any of the following holds,
 checked before the first network call of a run that references an earlier
 deployment:
 
-1. **Epoch change.** The harness records a `networkEpoch` derived from public
-   network facts (for example the hash of an early ledger the harness can
-   query, or the RPC/Horizon-reported genesis or protocol information). A
-   different value means a different network instance.
-2. **Ledger regression.** The latest ledger sequence is lower than a recorded
+1. **Epoch change.** The derived `networkEpoch` differs from the recorded value
+   (see [Network epoch derivation](#network-epoch-derivation) above).
+2. **Ledger regression.** The latest ledger sequence is lower than the recorded
    `deployLedger`.
-3. **Missing code.** The installed code for `wasmHash` is not found.
+3. **Missing code.** The installed code for `wasmHash` is not found on-network.
 4. **Missing instance.** The contract instance entry for `contractId` is not
-   found.
+   found on-network.
 
 Conditions 3 and 4 alone can also mean storage TTL expiry rather than a reset.
 The harness reports them as `fixture_stale` in either case and does not try to
@@ -126,6 +158,94 @@ of deployments across runs.
 `fixture_digest_mismatch` should be reported with the `validation` category and
 `retryable: false`.
 
+## Stale-fixture report shapes
+
+Each gate failure must produce a distinct, sanitized error shape. The run stops
+at the first failed gate; subsequent gates do not run.
+
+### G1 — Literal contract reference in scenario input
+
+```json
+{
+  "status": "failed",
+  "error": {
+    "code": "validation",
+    "category": "validation",
+    "retryable": false,
+    "message": "Scenario step 'invoke' must not contain a literal contract ID; use a symbolic contract:<id> reference."
+  }
+}
+```
+
+### G2 — Artifact digest mismatch (local artifact corrupted or wrong version)
+
+```json
+{
+  "status": "failed",
+  "error": {
+    "code": "fixture_digest_mismatch",
+    "category": "validation",
+    "retryable": false,
+    "message": "Artifact conditional-payment@1.0.0 digest does not match the published record; run stopped before any network call.",
+    "fixtureId": "conditional-payment",
+    "version": "1.0.0"
+  }
+}
+```
+
+### G3 — Network binding mismatch (epoch changed — reset detected)
+
+```json
+{
+  "status": "failed",
+  "error": {
+    "code": "fixture_stale",
+    "category": "network",
+    "retryable": true,
+    "message": "Recorded network epoch does not match the current Testnet; the network may have been reset. Rerun to deploy a fresh instance.",
+    "fixtureId": "conditional-payment",
+    "version": "1.0.0"
+  }
+}
+```
+
+### G4 — Contract instance missing (reset or TTL expiry)
+
+```json
+{
+  "status": "failed",
+  "error": {
+    "code": "fixture_stale",
+    "category": "network",
+    "retryable": true,
+    "message": "Contract instance for conditional-payment@1.0.0 was not found on-network; it may have expired or the network may have been reset. Rerun to deploy a fresh instance.",
+    "fixtureId": "conditional-payment",
+    "version": "1.0.0"
+  }
+}
+```
+
+### G5 — On-network code hash does not match artifact (after deployment)
+
+```json
+{
+  "status": "failed",
+  "error": {
+    "code": "fixture_digest_mismatch",
+    "category": "validation",
+    "retryable": false,
+    "message": "On-network code hash for conditional-payment@1.0.0 does not match the artifact digest after deployment; run stopped.",
+    "fixtureId": "conditional-payment",
+    "version": "1.0.0"
+  }
+}
+```
+
+All error shapes must omit: WASM bytes, the WASM hash of anything other than
+the allowlisted artifact, secret keys, raw XDR, and RPC endpoint details.
+`contractId` may appear in `failed` step details for the deployment step only,
+never in a reused-deployment context.
+
 ## Report and documentation hygiene
 
 - Stored reports keep deployment identity as historical evidence. After a
@@ -134,6 +254,10 @@ of deployments across runs.
   [runbook](../esure-docs/TESTNET_RESET_RECOVERY.md#preserving-offline-reports).
 - Documentation and examples must not publish concrete contract IDs as if they
   were stable.
+- The `networkEpoch` value in a report is diagnostic only; operators must
+  consult official sources (see
+  [runbook](../esure-docs/TESTNET_RESET_RECOVERY.md#official-network-status))
+  to confirm whether a reset occurred.
 
 ## Dependencies
 
@@ -141,3 +265,7 @@ of deployments across runs.
   [FIRST_FIXTURE_DECISION.md](./FIRST_FIXTURE_DECISION.md).
 - Gate G5 and deployment identity fields feed the local tests described in
   [TEST_STRATEGY.md](./TEST_STRATEGY.md).
+- Authorization entry construction depends on `contractId` from deployment
+  identity; see [CONTRACT_AUTHORIZATION.md](./CONTRACT_AUTHORIZATION.md).
+- Stale-fixture recovery steps for operators are in
+  [TESTNET_RESET_RECOVERY.md](../esure-docs/TESTNET_RESET_RECOVERY.md#soroban-fixture-recovery).

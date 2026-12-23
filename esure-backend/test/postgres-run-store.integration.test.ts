@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -25,6 +26,11 @@ import { embeddedPostgresAvailable, startEmbeddedPostgres, type EmbeddedPostgres
         await database.query(roles);
         await runMigrations(database);
         store = new PostgresRunStore(database, 60_000);
+        // Reconcile bundled scenarios so the published catalogue is populated
+        // before the "serves persisted run history" test posts a run by ID.
+        const registry = createScenarioRegistry();
+        const repository = new PublishedScenarioRepository(database);
+        await repository.reconcile(registry);
       },
     });
     database = context.database;
@@ -39,13 +45,14 @@ import { embeddedPostgresAvailable, startEmbeddedPostgres, type EmbeddedPostgres
     await store.create(run);
     expect(await store.get(run.id)).toEqual(run);
     expect(await new PostgresRunStore(database, 60_000).get(run.id)).toEqual(run);
+    expect(await store.getVersioned(run.id)).toMatchObject({ report: run, revision: 0 });
 
     const updated = await store.update(run.id, {
       status: "passed",
       completedAt: new Date().toISOString(),
       steps: [{ id: "pay", type: "payment", status: "passed", message: "Confirmed." }],
       summary: { stepsPassed: 1, stepsFailed: 0, assertionsPassed: 0, assertionsFailed: 0 },
-    });
+    }, 0);
     expect(updated).toMatchObject({ id: run.id, status: "passed", steps: [{ id: "pay", status: "passed" }] });
     expect(await store.get(run.id)).toEqual(updated);
   });
@@ -124,6 +131,29 @@ import { embeddedPostgresAvailable, startEmbeddedPostgres, type EmbeddedPostgres
     }
   }, 30_000);
 
+  it("rejects malformed run IDs before PostgreSQL lookups", async () => {
+    const app = buildApp({
+      config: databaseConfig(context.databaseUrl),
+      ledger: { execute: async () => ({ steps: [], assertions: [] }) },
+    });
+    try {
+      await app.ready();
+      for (const url of [
+        "/api/v1/runs/not-a-uuid",
+        "/api/v1/runs/not-a-uuid/report",
+      ]) {
+        const response = await app.inject({ method: "GET", url });
+        expect(response.statusCode).toBe(400);
+        expect(response.json().error).toMatchObject({
+          code: "INVALID_REQUEST",
+          message: "The request did not match the API schema.",
+        });
+      }
+    } finally {
+      await app.close();
+    }
+  }, 30_000);
+
   it("applies and reverses the run history migration", async () => {
     const down = await readFile(resolve("migrations/003_persistent_run_history.down.sql"), "utf8");
     await database.query(down);
@@ -138,10 +168,11 @@ import { embeddedPostgresAvailable, startEmbeddedPostgres, type EmbeddedPostgres
   it("rejects updates whose version no longer matches (optimistic concurrency)", async () => {
     const run = report();
     await store.create(run);
-    await store.get(run.id); // observe version 0
+    const observed = await store.getVersioned(run.id);
+    expect(observed?.revision).toBe(0);
     // A concurrent writer bumps the stored version out from under this store.
     await database.query(`UPDATE runs SET version = version + 1 WHERE run_id = $1`, [run.id]);
-    await expect(store.update(run.id, { status: "passed" })).rejects.toThrow(
+    await expect(store.update(run.id, { status: "passed" }, observed!.revision)).rejects.toThrow(
       /was modified by another writer/,
     );
     // The rejected update must not have changed the report.
@@ -214,6 +245,7 @@ import { embeddedPostgresAvailable, startEmbeddedPostgres, type EmbeddedPostgres
     expect(await store.pruneExpired(10)).toBe(0);
     expect(await store.get(active.id)).toEqual(active);
   });
+
 });
 
 function report(overrides: Partial<RunReport> = {}): RunReport {
@@ -239,5 +271,6 @@ function databaseConfig(databaseUrl: string): AppConfig {
     runTimeoutMs: 5_000, stepTimeoutMs: 1_000, shutdownTimeoutMs: 30_000, maxConcurrentRuns: 2, metricsEnabled: false, maxConcurrentFriendbotRequests: 5, maxStoredRuns: 100, runRetentionMs: 60_000,
     rateLimitMax: 100, runRateLimitMax: 50, rateLimitWindowMs: 60_000, bodyLimitBytes: 16_384,
     persistenceMode: "published", runPersistenceEnabled: true, databaseUrl, databasePoolMax: 5, databaseConnectionTimeoutMs: 5_000, databaseQueryTimeoutMs: 5_000, databaseIdleTimeoutMs: 10_000,
+    idempotencyMaxEntries: 1_000, idempotencyRetentionMs: 86_400_000,
   };
 }

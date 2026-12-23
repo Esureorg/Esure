@@ -324,3 +324,33 @@ and that transaction commits under the active lease. Seeds and signed/raw XDR ar
 never persisted. If persistence fails before that commit, no submission occurs.
 If persistence fails after submission, the transaction is never automatically
 resubmitted; recovery later queries Testnet Horizon by the stored hash.
+
+## PostgreSQL Role Bootstrap and Least Privilege
+
+All database roles are bootstrapped by [`esure-backend/database/bootstrap-roles.sql`](../esure-backend/database/bootstrap-roles.sql) with `NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT` so no runtime login receives superuser or role-management privileges.
+
+### Role Duties
+
+| Group Role | Scope | Permitted Duties |
+| --- | --- | --- |
+| `esure_migrations` | Schema lifecycle (`DATABASE_MIGRATION_URL`) | Owns schema changes (`USAGE, CREATE ON SCHEMA public`), applies numbered migrations, and records `schema_migrations` checksums. |
+| `esure_application` | API server (`DATABASE_URL`) | Reads published scenarios/versions, creates and reads sanitized run reports within retention bounds; cannot alter schema or delete run history. |
+| `esure_worker` | Background runner | Claims/executes queued runs and appends sanitized step/assertion results; cannot drop tables or bypass cleanup guards. |
+| `esure_maintenance` | Operator cleanup (`npm run prune:runs`) | Executes bounded physical deletion of expired terminal runs past the 30-day `guard_run_cleanup` floor while recording `cleanup_audit` entries. |
+
+### Bootstrap SQL Reference
+
+```sql
+CREATE ROLE esure_application NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+CREATE ROLE esure_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+CREATE ROLE esure_maintenance NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+CREATE ROLE esure_migrations NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+
+GRANT USAGE, CREATE ON SCHEMA public TO esure_migrations;
+
+-- Bind each provider-managed LOGIN role to exactly one group role:
+GRANT esure_application TO <application_login>;
+GRANT esure_worker TO <worker_login>;
+GRANT esure_maintenance TO <maintenance_login>;
+GRANT esure_migrations TO <migration_login>;
+```

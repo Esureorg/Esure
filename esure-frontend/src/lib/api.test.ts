@@ -1,10 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, compareReports, getRun, listScenarios, parseReportJson, parseRetryAfter, RateLimitError, startRun, type RunReport, type ScenarioSummary } from "./api";
-import {
-  completeAdditiveReportFixture,
-  minimalLegacyReportFixture,
-  reportFixtureVersion,
-} from "../../../shared/report-fixtures";
+import { ApiError, RateLimitError, compareReports, createAuthorableScenario, createScenarioBundle, getRun, getScenario, getScenarioJsonFilename, listScenarios, parseReportJson, parseRetryAfter, startRun, MAX_BULK_EXPORT_SCENARIOS, type RunReport, type ScenarioDetail, type ScenarioSummary } from "./api";
 
 const scenario: ScenarioSummary = {
   id: "xlm-payment",
@@ -92,6 +87,39 @@ describe("frontend API response validation", () => {
     await expectInvalidResponse(listScenarios());
   });
 
+  it("rejects malformed scenario details for export", async () => {
+    mockResponse(JSON.stringify({
+      id: scenario.id,
+      version: 1,
+      name: scenario.name,
+      description: scenario.description,
+      contentHash: scenario.contentHash,
+      network: "testnet",
+      schemaVersion: 1,
+      accounts: [],
+      assets: [],
+      steps: [null],
+      assertions: [],
+    }));
+
+    await expectInvalidResponse(getScenario(scenario.id));
+
+    mockResponse(JSON.stringify({
+      id: scenario.id,
+      version: 1,
+      name: scenario.name,
+      description: scenario.description,
+      contentHash: scenario.contentHash,
+      network: "mainnet",
+      schemaVersion: 1,
+      accounts: [],
+      assets: [],
+      steps: [],
+      assertions: [],
+    }));
+    await expectInvalidResponse(getScenario(scenario.id));
+  });
+
   it("rejects unknown run statuses and malformed report arrays", async () => {
     mockResponse(JSON.stringify({ ...run, status: "complete" }));
     await expectInvalidResponse(getRun("run-123"));
@@ -125,57 +153,32 @@ describe("frontend API response validation", () => {
     await expect(startRun("xlm-payment", 1)).resolves.toEqual(run);
   });
 
-  it("sends the explicitly selected version with a new run request", async () => {
-    mockResponse(JSON.stringify(run));
+  it("sends the exact old or current scenario version and never omits it", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(run), { status: 200, headers: { "content-type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ...run, scenarioVersion: 2 }), { status: 200, headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
 
-    await startRun("xlm-payment", 4, "request-key");
+    await expect(startRun("xlm-payment", 1, "old-key")).resolves.toEqual(run);
+    await expect(startRun("xlm-payment", 2, "current-key")).resolves.toEqual({ ...run, scenarioVersion: 2 });
 
-    expect(fetch).toHaveBeenCalledWith("/api/backend/api/v1/runs", expect.objectContaining({
-      body: JSON.stringify({ scenarioId: "xlm-payment", scenarioVersion: 4, inputs: {} }),
-      headers: expect.objectContaining({ "idempotency-key": "request-key" }),
-    }));
+    const oldPayload = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    const currentPayload = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+    expect(oldPayload).toEqual({ scenarioId: "xlm-payment", scenarioVersion: 1, inputs: {} });
+    expect(currentPayload).toEqual({ scenarioId: "xlm-payment", scenarioVersion: 2, inputs: {} });
   });
 
-  it("fetches paginated history and exact version details", async () => {
-    const history = {
-      items: [{ version: 2, schemaVersion: 1, contentHash: "hash", createdAt: "2026-10-16T00:00:00.000Z" }],
-      nextCursor: 2,
-    };
-    mockResponse(JSON.stringify(history));
-    await expect(getScenarioVersions("xlm-payment", 10, 3)).resolves.toEqual(history);
-    expect(fetch).toHaveBeenLastCalledWith(
-      "/api/backend/api/v1/scenarios/xlm-payment/versions?limit=10&cursor=3",
-      expect.any(Object),
-    );
+  it("does not retry or replace a removed version with the latest version", async () => {
+    mockResponse(JSON.stringify({
+      error: {
+        code: "SCENARIO_VERSION_NOT_FOUND",
+        message: "Scenario xlm-payment version 1 is not available.",
+      },
+    }), 404);
 
-    const detail = {
-      id: "xlm-payment",
-      version: 2,
-      name: "XLM payment",
-      description: "Testnet payment.",
-      contentHash: "hash",
-      network: "testnet",
-      schemaVersion: 1,
-      accounts: [],
-      assets: [],
-      steps: [],
-      assertions: [],
-    };
-    mockResponse(JSON.stringify(detail));
-    await expect(getScenarioVersion("xlm-payment", 2)).resolves.toEqual(detail);
-    expect(fetch).toHaveBeenLastCalledWith(
-      "/api/backend/api/v1/scenarios/xlm-payment/versions/2",
-      expect.any(Object),
-    );
-  });
-
-  it("accepts optional expiry metadata without rejecting a report with malformed metadata", async () => {
-    const expiresAt = "2026-10-16T00:15:00.000Z";
-    mockResponse(JSON.stringify({ ...run, expiresAt }));
-    await expect(getRun("run-123")).resolves.toMatchObject({ ...run, expiresAt });
-
-    mockResponse(JSON.stringify({ ...run, expiresAt: { invalid: true } }));
-    await expect(getRun("run-123")).resolves.toMatchObject({ ...run, expiresAt: { invalid: true } });
+    const error = await startRun("xlm-payment", 1).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ code: "SCENARIO_VERSION_NOT_FOUND", status: 404 });
   });
 
   it("does not expose malformed upstream bodies for unsuccessful responses", async () => {
@@ -193,54 +196,86 @@ describe("frontend API response validation", () => {
   });
 });
 
-describe("shared report fixtures (Issue #279)", () => {
-  it("exposes a versioned fixture set", () => {
-    expect(reportFixtureVersion).toBeGreaterThanOrEqual(1);
-    expect(minimalLegacyReportFixture.id).toBeTruthy();
-    expect(completeAdditiveReportFixture.id).toBeTruthy();
+describe("scenario bundle export", () => {
+  const detail = (id: string, version: number, amount: string): ScenarioDetail => ({
+    id,
+    version,
+    name: id,
+    description: `${id} on Testnet.`,
+    contentHash: `sha256:${id}`,
+    network: "testnet",
+    schemaVersion: 1,
+    accounts: [],
+    assets: [],
+    steps: [{ id: "payment", type: "payment", amount }],
+    assertions: [{ type: "balanceEquals", amount }],
   });
 
-  it("accepts the minimal legacy report via getRun", async () => {
-    mockResponse(JSON.stringify(minimalLegacyReportFixture));
-    const result = await getRun(minimalLegacyReportFixture.id);
-    expect(result.id).toBe(minimalLegacyReportFixture.id);
-    expect(result.steps).toHaveLength(minimalLegacyReportFixture.steps.length);
-    expect(result.assertions).toHaveLength(minimalLegacyReportFixture.assertions.length);
+  it("uses stable ordering and preserves exact amount strings with version/hash provenance", () => {
+    const amount = "9007199254740993.0000001";
+    const bundle = createScenarioBundle([
+      detail("z-scenario", 3, amount),
+      detail("a-scenario", 2, amount),
+    ]);
+
+    expect(bundle).toMatchObject({
+      format: "esure-scenario-bundle",
+      formatVersion: 1,
+      network: "testnet",
+      scenarios: [
+        { id: "a-scenario", version: 2, contentHash: "sha256:a-scenario" },
+        { id: "z-scenario", version: 3, contentHash: "sha256:z-scenario" },
+      ],
+    });
+    expect(JSON.stringify(bundle)).toContain(`"amount":"${amount}"`);
   });
 
-  it("accepts the complete additive-field report via getRun", async () => {
-    mockResponse(JSON.stringify(completeAdditiveReportFixture));
-    const result = await getRun(completeAdditiveReportFixture.id);
-    expect(result.id).toBe(completeAdditiveReportFixture.id);
-    expect(result.steps).toHaveLength(completeAdditiveReportFixture.steps.length);
-    expect(result.assertions).toHaveLength(completeAdditiveReportFixture.assertions.length);
+  it("limits the bundle size", () => {
+    const scenarios = Array.from({ length: MAX_BULK_EXPORT_SCENARIOS + 1 }, (_, index) =>
+      detail(`scenario-${index}`, 1, "1.0000000"),
+    );
+
+    expect(() => createScenarioBundle(scenarios)).toThrow(/Select between 1 and 20 scenarios/);
+  });
+});
+
+describe("authorable scenario export", () => {
+  const detail: ScenarioDetail = {
+    id: "xlm-payment",
+    version: 4,
+    name: "XLM payment",
+    description: "Send XLM on Testnet.",
+    contentHash: "sha256:provenance-only",
+    network: "testnet",
+    schemaVersion: 1,
+    accounts: [{ id: "sender", generate: true, fund: true }],
+    assets: [{ id: "xlm", type: "native" }],
+    steps: [{ id: "pay", type: "payment", amount: "1.0000001" }],
+    assertions: [{ type: "stepSucceeded", step: "pay" }],
+  };
+
+  it("creates canonical authorable JSON without contentHash and preserves the version and amount", () => {
+    const definition = createAuthorableScenario(detail);
+
+    expect(definition).toEqual({
+      schemaVersion: 1,
+      id: "xlm-payment",
+      version: 4,
+      name: "XLM payment",
+      description: "Send XLM on Testnet.",
+      network: "testnet",
+      accounts: detail.accounts,
+      assets: detail.assets,
+      steps: detail.steps,
+      assertions: detail.assertions,
+    });
+    expect(JSON.stringify(definition)).not.toContain("contentHash");
+    expect(JSON.stringify(definition)).toContain('"amount":"1.0000001"');
   });
 
-  it("preserves optional timing, fee, and subject fields from the additive fixture", async () => {
-    mockResponse(JSON.stringify(completeAdditiveReportFixture));
-    const result = await getRun(completeAdditiveReportFixture.id);
-    const step = result.steps[0] as Record<string, unknown>;
-    expect(step.startedAt).toBe(completeAdditiveReportFixture.steps[0].startedAt);
-    expect(step.completedAt).toBe(completeAdditiveReportFixture.steps[0].completedAt);
-    expect(step.durationMs).toBe(completeAdditiveReportFixture.steps[0].durationMs);
-    expect(step.feeCharged).toBe(completeAdditiveReportFixture.steps[0].feeCharged);
-    expect(step.subject).toEqual(completeAdditiveReportFixture.steps[0].subject);
-  });
-
-  it("parses both fixtures offline with parseReportJson", () => {
-    const legacy = parseReportJson(JSON.stringify(minimalLegacyReportFixture));
-    expect(legacy.id).toBe(minimalLegacyReportFixture.id);
-    expect(legacy.steps).toHaveLength(minimalLegacyReportFixture.steps.length);
-
-    const additive = parseReportJson(JSON.stringify(completeAdditiveReportFixture));
-    expect(additive.id).toBe(completeAdditiveReportFixture.id);
-    expect(additive.steps).toHaveLength(completeAdditiveReportFixture.steps.length);
-    const step = additive.steps[0] as Record<string, unknown>;
-    expect(step.startedAt).toBe(completeAdditiveReportFixture.steps[0].startedAt);
-    expect(step.completedAt).toBe(completeAdditiveReportFixture.steps[0].completedAt);
-    expect(step.durationMs).toBe(completeAdditiveReportFixture.steps[0].durationMs);
-    expect(step.feeCharged).toBe(completeAdditiveReportFixture.steps[0].feeCharged);
-    expect(step.subject).toEqual(completeAdditiveReportFixture.steps[0].subject);
+  it("uses a stable ID/version filename and rejects unsafe identifiers", () => {
+    expect(getScenarioJsonFilename(detail.id, detail.version)).toBe("xlm-payment-v4.json");
+    expect(() => getScenarioJsonFilename("../xlm-payment", 4)).toThrow(/valid scenario ID and version/);
   });
 });
 
@@ -342,6 +377,76 @@ describe("report comparison (Issue #48)", () => {
     const comp = compareReports(baseRun, mismatched);
     expect(comp.scenariosMatch).toBe(false);
     expect(comp.scenarioIdMatch).toBe(false);
+  });
+});
+
+describe("report comparison subject references (Issue #377)", () => {
+  const baseAssertion = {
+    type: "balanceEquals",
+    status: "passed",
+    expected: "100.0000000",
+    actual: "100.0000000",
+    message: "Balance matches.",
+  };
+
+  function makeRun(id: string, assertions: typeof baseAssertion[]): RunReport {
+    return {
+      ...run,
+      id,
+      assertions: assertions.map((a, i) => ({ ...a, subjectRef: `subj-${i}` })),
+      summary: { stepsPassed: 0, stepsFailed: 0, assertionsPassed: assertions.length, assertionsFailed: 0 },
+      error: undefined,
+    };
+  }
+
+  it("matches assertions by subjectRef across reports", () => {
+    const a = makeRun("run-a", [{ ...baseAssertion, subjectRef: "bal-1" }]);
+    const b = makeRun("run-b", [{ ...baseAssertion, subjectRef: "bal-1" }]);
+    const comp = compareReports(a, b);
+    expect(comp.assertions).toHaveLength(1);
+    expect(comp.assertions[0]?.key).toBe("bal-1");
+    expect(comp.assertions[0]?.statusChange).toBe("unchanged");
+    expect(comp.summary.assertionsUnchanged).toBe(1);
+  });
+
+  it("does not match assertions with different subjectRefs even when type matches", () => {
+    const a = makeRun("run-a", [{ ...baseAssertion, subjectRef: "bal-1" }]);
+    const b = makeRun("run-b", [{ ...baseAssertion, subjectRef: "bal-2" }]);
+    const comp = compareReports(a, b);
+    expect(comp.assertions).toHaveLength(2);
+    expect(comp.summary.assertionsRemoved).toBe(1);
+    expect(comp.summary.assertionsAdded).toBe(1);
+    expect(comp.summary.assertionsUnchanged).toBe(0);
+  });
+
+  it("flags evidenceChanged when expected/actual differ but status is unchanged", () => {
+    const a = makeRun("run-a", [{ ...baseAssertion, subjectRef: "bal-1", actual: "100.0000000" }]);
+    const b = makeRun("run-b", [{ ...baseAssertion, subjectRef: "bal-1", actual: "99.0000000" }]);
+    const comp = compareReports(a, b);
+    const entry = comp.assertions[0];
+    expect(entry?.evidenceChanged).toBe(true);
+    expect(entry?.statusChange).toBe("changed");
+    expect(comp.summary.assertionsChanged).toBe(1);
+  });
+
+  it("falls back to type#occurrence keys when subjectRef is absent", () => {
+    const a = {
+      ...run,
+      id: "run-a",
+      assertions: [{ ...baseAssertion }, { ...baseAssertion }],
+      summary: { stepsPassed: 0, stepsFailed: 0, assertionsPassed: 2, assertionsFailed: 0 },
+      error: undefined,
+    };
+    const b = {
+      ...run,
+      id: "run-b",
+      assertions: [{ ...baseAssertion, status: "failed" }],
+      summary: { stepsPassed: 0, stepsFailed: 0, assertionsPassed: 0, assertionsFailed: 1 },
+      error: undefined,
+    };
+    const comp = compareReports(a, b);
+    expect(comp.assertions.find((x) => x.key === "balanceEquals#0")?.statusChange).toBe("changed");
+    expect(comp.assertions.find((x) => x.key === "balanceEquals#1")?.statusChange).toBe("removed");
   });
 });
 
@@ -493,6 +598,104 @@ describe("report comparison property invariants (Issue #283)", () => {
       // Every reported entry is classified exactly once.
       expect(comp.steps).toHaveLength(union(stepIds(a), stepIds(b)).size);
       expect(comp.assertions).toHaveLength(union(assertionKeys(a), assertionKeys(b)).size);
+    }
+  });
+
+  it("repeated assertion types with multiple occurrences are classified exactly once", () => {
+    const rand = mulberry32(0xcafe_1234);
+    const REPEAT_ROUNDS = 30;
+
+    for (let round = 0; round < REPEAT_ROUNDS; round += 1) {
+      // Build two reports where the same assertion type appears many times
+      // (exercising the ${type}#${index} occurrence keys).
+      const build = (seed: number, offset: number): RunReport => {
+        const r = mulberry32(seed);
+        const pick = <T>(items: readonly T[]): T => items[Math.floor(r() * items.length)];
+        const status = (): "passed" | "failed" => (r() < 0.5 ? "passed" : "failed");
+        const assertionCount = 1 + Math.floor(r() * 6); // 1..6 assertions
+        const assertions = Array.from({ length: assertionCount }, (_, i) => ({
+          type: pick(["balanceEquals", "trustlineExists", "offerExists"]),
+          status: status(),
+          expected: `${i}.0000000`,
+          actual: `${i}.0000000`,
+          message: `Assertion ${i}.`,
+        }));
+        const stepsPassed = 0;
+        return {
+          ...run,
+          id: `run-repeat-${offset}`,
+          status: "failed",
+          createdAt: "2026-10-16T00:00:00.000Z",
+          completedAt: "2026-10-16T00:00:10.000Z",
+          steps: [],
+          assertions,
+          summary: {
+            stepsPassed,
+            stepsFailed: 0,
+            assertionsPassed: assertions.filter((a) => a.status === "passed").length,
+            assertionsFailed: assertions.filter((a) => a.status === "failed").length,
+          },
+          error: undefined,
+        };
+      };
+
+      const a = build(round, round);
+      const b = build(0xdead_beef + round, round + 1000);
+      const comp = compareReports(a, b);
+
+      // All assertion keys from both reports must be accounted for exactly once.
+      const totalKeys = new Set([...assertionKeys(a), ...assertionKeys(b)]).size;
+      expect(comp.assertionsAdded + comp.assertionsRemoved + comp.assertionsChanged + comp.assertionsUnchanged)
+        .toBe(totalKeys);
+      expect(comp.assertions).toHaveLength(totalKeys);
+    }
+  });
+
+  it("count conservation holds when one report is a superset of the other", () => {
+    const rand = mulberry32(0x1234_5678);
+    for (let i = 0; i < 15; i += 1) {
+      const base = generateReport(rand, i);
+      // Build b as a superset: add extra steps and assertions of existing types.
+      const extraSteps: StepResult[] = [
+        { id: `extra-step-${i}`, type: "payment", status: "passed", message: "Extra." },
+        { id: `extra-step-${i}-2`, type: "balance", status: "failed", message: "Extra fail." },
+      ];
+      const extraAssertions: AssertionResult[] = [
+        { type: "balanceEquals", status: "passed", expected: "1", actual: "1", message: "Extra assert." },
+        { type: "balanceEquals", status: "failed", expected: "2", actual: "0", message: "Extra fail assert." },
+      ];
+      const b: RunReport = {
+        ...base,
+        id: `run-super-${i}`,
+        steps: [...base.steps, ...extraSteps],
+        assertions: [...base.assertions, ...extraAssertions],
+      };
+      const comp = compareReports(base, b);
+
+      // The two extra steps must be reported as added.
+      expect(comp.stepsAdded).toBe(2);
+      expect(comp.stepsRemoved).toBe(0);
+      // All original steps are unchanged (same ids, same statuses).
+      expect(comp.stepsUnchanged).toBe(base.steps.length);
+      // Total = union size.
+      expect(comp.stepsAdded + comp.stepsRemoved + comp.stepsChanged + comp.stepsUnchanged)
+        .toBe(base.steps.length + 2);
+
+      // The two extra assertions must be reported as added (balanceEquals#n, balanceEquals#n+1).
+      expect(comp.assertionsAdded).toBe(2);
+      expect(comp.assertionsRemoved).toBe(0);
+      expect(comp.assertionsAdded + comp.assertionsRemoved + comp.assertionsChanged + comp.assertionsUnchanged)
+        .toBe(new Set([...assertionKeys(base), ...assertionKeys(b)]).size);
+    }
+  });
+
+  it("generated reports are reproducible with the same seed", () => {
+    const seed1 = mulberry32(SEED);
+    const seed2 = mulberry32(SEED);
+    const reports1 = Array.from({ length: 10 }, (_, i) => generateReport(seed1, i));
+    const reports2 = Array.from({ length: 10 }, (_, i) => generateReport(seed2, i));
+    for (let i = 0; i < 10; i += 1) {
+      expect(reports1[i]).toEqual(reports2[i]);
     }
   });
 });

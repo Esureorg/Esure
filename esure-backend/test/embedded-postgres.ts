@@ -7,9 +7,10 @@ import EmbeddedPostgres from "embedded-postgres";
 import { Database } from "../src/database.js";
 
 export const embeddedPostgresAvailable =
-  process.platform !== "win32" ||
+  process.env.ESURE_SKIP_DB_TESTS !== "1" &&
+  (process.platform !== "win32" ||
   existsSync("C:/Windows/System32/VCRUNTIME140.dll") ||
-  existsSync("node_modules/@embedded-postgres/windows-x64/native/bin/VCRUNTIME140.dll");
+  existsSync("node_modules/@embedded-postgres/windows-x64/native/bin/VCRUNTIME140.dll"));
 
 export interface EmbeddedPostgresContext {
   database: Database;
@@ -60,7 +61,10 @@ export async function startEmbeddedPostgres(options: {
       friendbotUrl: "https://friendbot.stellar.org",
       runTimeoutMs: 5_000,
       stepTimeoutMs: 1_000,
+      shutdownTimeoutMs: 30_000,
       maxConcurrentRuns: 2,
+      metricsEnabled: false,
+      maxConcurrentFriendbotRequests: 5,
       maxStoredRuns: 100,
       runRetentionMs: 60_000,
       rateLimitMax: 100,
@@ -74,6 +78,8 @@ export async function startEmbeddedPostgres(options: {
       databaseConnectionTimeoutMs: 5_000,
       databaseQueryTimeoutMs: 5_000,
       databaseIdleTimeoutMs: 10_000,
+      idempotencyMaxEntries: 1_000,
+      idempotencyRetentionMs: 86_400_000,
     });
 
     const context: EmbeddedPostgresContext = { database, databaseUrl, directory, port, postgres, stop };

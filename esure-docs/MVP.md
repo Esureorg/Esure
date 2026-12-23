@@ -53,6 +53,8 @@ and understandable failures.
 
 ## Explicitly excluded
 
+See also [TRACEABILITY.md](./TRACEABILITY.md) for the full mapping of implemented product claims to source modules and regression checks.
+
 - Mainnet transactions
 - Real-money assets or custodial services
 - Persistent storage of secret keys

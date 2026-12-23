@@ -10,6 +10,11 @@ describe("loadConfig", () => {
     expect(config.shutdownTimeoutMs).toBe(30_000);
   });
 
+  it("accepts a bounded shutdown deadline override", () => {
+    expect(loadConfig({ SHUTDOWN_TIMEOUT_MS: "1000" }).shutdownTimeoutMs).toBe(1_000);
+    expect(loadConfig({ SHUTDOWN_TIMEOUT_MS: "120000" }).shutdownTimeoutMs).toBe(120_000);
+  });
+
   it("enables metrics only for an explicit boolean setting", () => {
     expect(loadConfig({ METRICS_ENABLED: "true" }).metricsEnabled).toBe(true);
     expect(loadConfig({ METRICS_ENABLED: "false" }).metricsEnabled).toBe(false);
@@ -63,6 +68,10 @@ describe("loadConfig", () => {
   it("accepts explicit idempotency overrides within their bounds", () => {
     expect(loadConfig({ IDEMPOTENCY_MAX_ENTRIES: "500" }).idempotencyMaxEntries).toBe(500);
     expect(loadConfig({ IDEMPOTENCY_RETENTION_MS: "3600000" }).idempotencyRetentionMs).toBe(3_600_000);
+    expect(loadConfig({ IDEMPOTENCY_MAX_ENTRIES: "1" }).idempotencyMaxEntries).toBe(1);
+    expect(loadConfig({ IDEMPOTENCY_MAX_ENTRIES: "100000" }).idempotencyMaxEntries).toBe(100_000);
+    expect(loadConfig({ IDEMPOTENCY_RETENTION_MS: "60000" }).idempotencyRetentionMs).toBe(60_000);
+    expect(loadConfig({ IDEMPOTENCY_RETENTION_MS: "604800000" }).idempotencyRetentionMs).toBe(604_800_000);
   });
 
   it("rejects out-of-range idempotency configuration", () => {
