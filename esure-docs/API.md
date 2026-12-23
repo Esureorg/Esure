@@ -36,7 +36,11 @@ Note that JSON Schema alone cannot express all semantic constraints (such as exa
 ### `GET /api/v1/scenarios`
 
 Supports conditional GET via deterministic `ETag` and `Cache-Control: no-cache` headers.
-When an `If-None-Match` header matches the current catalogue fingerprint, returns `304 Not Modified` with an empty body.
+For ETag-enabled GET resources, `If-None-Match` accepts a bounded list of up to
+32 entity tags (within an 8 KiB header), weak tags, or the wildcard `*`.
+Weak and strong tags use weak comparison for these GET requests. Malformed or
+over-limit values do not match; a matching validator returns `304 Not Modified`
+with an empty body.
 
 ```json
 {
@@ -274,6 +278,12 @@ a terminal run. Retry guidance for Testnet service issues is summarised in the
 | `DATABASE_UNAVAILABLE` | 503 | Published catalogue database is temporarily unavailable |
 | `CATALOGUE_INTEGRITY_ERROR` | 503 | Published catalogue failed its integrity check |
 | `INTERNAL_ERROR` | 500 | Unexpected server-side failure; details are sanitized |
+
+Rate-limited responses (except the liveness endpoint) include `X-RateLimit-Limit`,
+`X-RateLimit-Remaining`, and `X-RateLimit-Reset`. The reset header is the
+integer number of seconds until the client's fixed-window boundary, not an
+absolute timestamp. At the boundary the expired window is replaced before the
+request is counted, and the response reports the duration of the new window.
 
 ### Run error codes
 

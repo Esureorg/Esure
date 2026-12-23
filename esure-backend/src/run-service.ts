@@ -175,6 +175,7 @@ export class RunService {
   async execute(id: string, scenario: ValidatedScenario, startedAt = this.monotonicNow(), requestId?: string): Promise<void> {
     const controller = new AbortController();
     this.#activeControllers.add(controller);
+    let acceptingProgress = true;
     let progressUpdates = Promise.resolve();
     let outcome: "passed" | "failed" = "failed";
     let errorCode: string | undefined;
@@ -191,10 +192,12 @@ export class RunService {
       // If drain() was called between start() and this point, abort immediately.
       if (this.#draining) controller.abort();
       await update({ status: "running" });
+      if (controller.signal.aborted) throw new ShutdownError();
       const execution = this.ledger.execute(scenario, {
         signal: controller.signal,
         stepTimeoutMs: this.options.stepTimeoutMs,
         onStep: (step) => {
+          if (!acceptingProgress || controller.signal.aborted) return;
           progressUpdates = progressUpdates.then(async () => {
             const current = await this.store.getVersioned(id);
             if (!current || current.report.status === "passed" || current.report.status === "failed") return;
@@ -203,6 +206,7 @@ export class RunService {
           });
         },
         onAssertion: (assertion) => {
+          if (!acceptingProgress || controller.signal.aborted) return;
           progressUpdates = progressUpdates.then(async () => {
             const current = await this.store.getVersioned(id);
             if (!current || current.report.status === "passed" || current.report.status === "failed") return;
@@ -213,11 +217,12 @@ export class RunService {
       });
       execution.catch(() => {});
       const result = await withTimeout(
-        execution,
+        abortable(execution, controller.signal),
         this.options.runTimeoutMs,
         () => new RunTimeoutError(this.options.runTimeoutMs),
         () => controller.abort(),
       );
+      acceptingProgress = false;
       await progressUpdates.catch(() => {});
       const summary = summarize(result.steps, result.assertions);
       const passed = summary.stepsFailed === 0 && summary.assertionsFailed === 0;
@@ -242,6 +247,7 @@ export class RunService {
       }, revision);
       outcome = passed ? "passed" : "failed";
     } catch (error) {
+      acceptingProgress = false;
       await progressUpdates.catch(() => {});
       let current: RunReport | undefined;
       try {
@@ -316,4 +322,33 @@ function normalizeError(error: unknown): RunError {
     category: "internal",
     retryable: false,
   };
+}
+
+function abortable<T>(execution: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new ShutdownError());
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new ShutdownError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    execution.then(
+      (result) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    );
+  });
 }

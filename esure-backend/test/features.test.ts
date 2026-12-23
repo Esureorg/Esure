@@ -111,6 +111,53 @@ describe("Issue #69 — catalogue ETag and If-None-Match", () => {
     expect(second.statusCode).toBe(304);
   });
 
+  it("matches a bounded If-None-Match list with comma-containing tags", async () => {
+    const app = createApp();
+    const first = await app.inject({ method: "GET", url: "/api/v1/scenarios" });
+    const etag = first.headers["etag"] as string;
+    const second = await app.inject({
+      method: "GET",
+      url: "/api/v1/scenarios",
+      headers: { "if-none-match": `"tag,with,commas", W/${etag}` },
+    });
+    expect(second.statusCode).toBe(304);
+  });
+
+  it("matches the If-None-Match wildcard", async () => {
+    const response = await createApp().inject({
+      method: "GET",
+      url: "/api/v1/scenarios",
+      headers: { "if-none-match": "*" },
+    });
+    expect(response.statusCode).toBe(304);
+  });
+
+  it("does not scan beyond the bounded If-None-Match list", async () => {
+    const app = createApp();
+    const first = await app.inject({ method: "GET", url: "/api/v1/scenarios" });
+    const etag = first.headers["etag"] as string;
+    const candidates = [...Array.from({ length: 32 }, (_, index) => `"tag-${index}"`), etag];
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/v1/scenarios",
+      headers: { "if-none-match": candidates.join(",") },
+    });
+    expect(response.statusCode).toBe(200);
+  });
+
+  it("ignores malformed If-None-Match values instead of returning 304", async () => {
+    const app = createApp();
+    const first = await app.inject({ method: "GET", url: "/api/v1/scenarios" });
+    const etag = first.headers["etag"] as string;
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/v1/scenarios",
+      headers: { "if-none-match": `${etag}, "unterminated` },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toHaveProperty("items");
+  });
+
   it("returns 200 with a body when If-None-Match does not match", async () => {
     const app = createApp();
     const response = await app.inject({

@@ -6,8 +6,12 @@ export type AppInstance = FastifyInstance & { runs: RunService };
 export async function closeAfterDrain(app: { close: () => Promise<void>; runs: Pick<AppInstance["runs"], "drain" | "cancelActive"> }, timeoutMs: number): Promise<void> {
   const draining = app.runs.drain();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let deadlineExpired = false;
   const deadline = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, timeoutMs);
+    timer = setTimeout(() => {
+      deadlineExpired = true;
+      resolve();
+    }, timeoutMs);
     timer.unref();
   });
   try {
@@ -15,7 +19,10 @@ export async function closeAfterDrain(app: { close: () => Promise<void>; runs: P
   } finally {
     if (timer) clearTimeout(timer);
   }
-  app.runs.cancelActive();
+  if (deadlineExpired) {
+    app.runs.cancelActive();
+    await draining;
+  }
   await app.close();
 }
 import type { AppConfig } from "./config.js";
@@ -137,7 +144,10 @@ export function buildApp(options: BuildAppOptions): AppInstance {
     const isRunCreation = request.method === "POST" && (path === "/api/v1/runs" || path === "/api/v1/runs/definitions");
     const limit = isRunCreation ? options.config.runRateLimitMax : options.config.rateLimitMax;
     const result = limiter.consume(`${isRunCreation ? "run" : "global"}:${request.ip}`, limit);
-    reply.header("x-ratelimit-limit", limit).header("x-ratelimit-remaining", result.remaining);
+    reply
+      .header("x-ratelimit-limit", limit)
+      .header("x-ratelimit-remaining", result.remaining)
+      .header("x-ratelimit-reset", result.resetAfterSeconds);
     if (!result.allowed) { reply.header("retry-after", result.retryAfterSeconds); return reply.code(429).send(apiError("RATE_LIMITED", "Request limit exceeded. Try again later.", request.id)); }
   });
   const ledger = options.ledger ?? new StellarTestnetGateway(options.config.horizonUrl, options.config.friendbotUrl, {
@@ -261,7 +271,8 @@ export function buildApp(options: BuildAppOptions): AppInstance {
     // Always include explicit revalidation directives so both browsers and
     // reverse proxies know the resource must be revalidated before reuse.
     reply.header("ETag", etag).header("Cache-Control", "no-cache");
-    const ifNoneMatch = (request.headers["if-none-match"] as string | undefined)?.trim();
+    const header = request.headers["if-none-match"];
+    const ifNoneMatch = Array.isArray(header) ? header.join(",") : header;
     if (ifNoneMatch && matchesETag(ifNoneMatch, etag)) {
       return reply.code(304).send();
     }
@@ -448,24 +459,52 @@ function catalogueETag(items: { id: string; version: number; contentHash: string
   return `"${digest}"`;
 }
 
-/**
- * Returns true when the If-None-Match header value matches the given strong
- * ETag.  Handles:
- *   - wildcard: `*`
- *   - comma-separated lists of quoted tags (RFC 9110 §13.1.2)
- *   - weak tags: W/"..." is treated as equivalent to its strong counterpart
- *     for the purpose of conditional GETs (issue #221).
- * The list is bounded to 32 candidates to prevent linear-scan abuse.
- */
+const IF_NONE_MATCH_MAX_LENGTH = 8_192;
+const IF_NONE_MATCH_MAX_TAGS = 32;
+
 function matchesETag(ifNoneMatch: string, etag: string): boolean {
-  if (!ifNoneMatch) return false;
-  const candidates = ifNoneMatch.split(",").slice(0, 32);
-  return candidates.some((candidate) => {
-    const tag = candidate.trim();
-    if (tag === "*") return true;
-    const normalized = tag.startsWith("W/") ? tag.slice(2) : tag;
-    return normalized === etag;
-  });
+  if (!ifNoneMatch || ifNoneMatch.length > IF_NONE_MATCH_MAX_LENGTH) return false;
+
+  let index = 0;
+  const skipWhitespace = () => {
+    while (ifNoneMatch[index] === " " || ifNoneMatch[index] === "\t") index += 1;
+  };
+  skipWhitespace();
+  if (ifNoneMatch[index] === "*") {
+    index += 1;
+    skipWhitespace();
+    return index === ifNoneMatch.length;
+  }
+
+  let tagCount = 0;
+  let matched = false;
+  while (index < ifNoneMatch.length) {
+    if (tagCount === IF_NONE_MATCH_MAX_TAGS) return false;
+    const weak = ifNoneMatch.startsWith("W/", index);
+    if (weak) index += 2;
+    if (ifNoneMatch[index] !== '"') return false;
+
+    const start = index;
+    index += 1;
+    while (index < ifNoneMatch.length && ifNoneMatch[index] !== '"') {
+      const code = ifNoneMatch.charCodeAt(index);
+      if (code !== 0x21 && !(code >= 0x23 && code <= 0x7e) && !(code >= 0x80 && code <= 0xff)) return false;
+      index += 1;
+    }
+    if (ifNoneMatch[index] !== '"') return false;
+    index += 1;
+
+    const candidate = ifNoneMatch.slice(start, index);
+    if (candidate === etag) matched = true;
+    tagCount += 1;
+    skipWhitespace();
+    if (index === ifNoneMatch.length) return false;
+    if (ifNoneMatch[index] !== ",") return false;
+    index += 1;
+    skipWhitespace();
+    if (index === ifNoneMatch.length || ifNoneMatch[index] === "*") return false;
+  }
+  return matched;
 }
 
 function sendConditionalRunReport(

@@ -10,6 +10,11 @@ describe("loadConfig", () => {
     expect(config.shutdownTimeoutMs).toBe(30_000);
   });
 
+  it("accepts a bounded shutdown deadline override", () => {
+    expect(loadConfig({ SHUTDOWN_TIMEOUT_MS: "1000" }).shutdownTimeoutMs).toBe(1_000);
+    expect(loadConfig({ SHUTDOWN_TIMEOUT_MS: "120000" }).shutdownTimeoutMs).toBe(120_000);
+  });
+
   it("enables metrics only for an explicit boolean setting", () => {
     expect(loadConfig({ METRICS_ENABLED: "true" }).metricsEnabled).toBe(true);
     expect(loadConfig({ METRICS_ENABLED: "false" }).metricsEnabled).toBe(false);
