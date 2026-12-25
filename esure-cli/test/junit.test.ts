@@ -9,6 +9,20 @@ import { escapeXml, filterXml10, generateJunitXml, renderJunitCase, sanitizeJuni
 const execFileAsync = promisify(execFile);
 const cliPath = resolve(__dirname, "../dist/cli.js");
 
+function expectWellFormedXml(xml: string): void {
+  const stack: string[] = [];
+  for (const match of xml.matchAll(/<\/?([A-Za-z][\w:-]*)\b[^>]*>/g)) {
+    const tag = match[0];
+    const name = match[1]!;
+    if (tag.startsWith("</")) {
+      expect(stack.pop()).toBe(name);
+    } else if (!tag.endsWith("/>")) {
+      stack.push(name);
+    }
+  }
+  expect(stack).toEqual([]);
+}
+
 describe("JUnit XML export (#60)", () => {
   describe("opt-in bounded diagnostics (#528)", () => {
     it("omits diagnostic detail by default and includes sanitized details only when enabled", () => {
@@ -99,10 +113,10 @@ describe("JUnit XML export (#60)", () => {
       expect(xml).toContain('<testsuites name="esure" tests="2" failures="0" errors="0">');
       expect(xml).toContain('<testsuite name="test-passing" tests="2" failures="0" errors="0">');
       expect(xml).toContain(
-        '<testcase classname="test-passing" name="step pay: Payment confirmed" time="0"/>',
+        '<testcase classname="test-passing" name="step:pay" time="0"><system-out>Payment confirmed</system-out></testcase>',
       );
       expect(xml).toContain(
-        '<testcase classname="test-passing" name="assertion accountExists: Account bob exists" time="0"/>',
+        '<testcase classname="test-passing" name="assertion:accountExists:1" time="0"><system-out>Account bob exists</system-out></testcase>',
       );
       expect(xml).not.toContain("<failure");
       expect(xml).not.toContain("<error");
@@ -138,7 +152,7 @@ describe("JUnit XML export (#60)", () => {
 
       expect(xml).toContain('tests="2" failures="0" errors="0"');
       expect(xml).toContain(
-        '<testcase classname="insufficient-xlm-balance" name="step overdraw: Operation failed with tx_failed [op_underfunded] as expected." time="0"/>',
+        '<testcase classname="insufficient-xlm-balance" name="step:overdraw" time="0"><system-out>Operation failed with tx_failed [op_underfunded] as expected.</system-out></testcase>',
       );
       expect(xml).not.toContain("<failure");
       expect(xml).not.toContain("<error");
@@ -218,6 +232,32 @@ describe("JUnit XML export (#60)", () => {
       expect(xml).toContain('tests="2" failures="0" errors="1"');
       expect(xml).toContain('<testsuite name="suite-scenario-1" tests="1" failures="0" errors="0">');
       expect(xml).toContain('<testsuite name="suite-scenario-2" tests="1" failures="0" errors="1">');
+    });
+
+    it("keeps testcase identity stable when readable messages repeat or change", () => {
+      const xml = generateJunitXml([{
+        scenarioId: "stable-scenario",
+        execution: {
+          scenarioId: "stable-scenario",
+          scenarioVersion: 1,
+          steps: [
+            { id: "first-step", type: "payment", status: "passed", message: "Same & <label>" },
+            { id: "second-step", type: "payment", status: "passed", message: "Same & <label>" },
+          ],
+          assertions: [
+            { type: "accountExists", status: "passed", message: "Same assertion & <label>", expected: true, actual: true },
+            { type: "accountExists", status: "passed", message: "Same assertion & <label>", expected: true, actual: true },
+          ],
+        },
+      }]);
+
+      expectWellFormedXml(xml);
+      expect(xml).toContain('classname="stable-scenario" name="step:first-step"');
+      expect(xml).toContain('classname="stable-scenario" name="step:second-step"');
+      expect(xml).toContain('name="assertion:accountExists:1"');
+      expect(xml).toContain('name="assertion:accountExists:2"');
+      expect(xml.match(/<system-out>Same &amp; &lt;label&gt;<\/system-out>/g)).toHaveLength(2);
+      expect(xml.match(/<system-out>Same assertion &amp; &lt;label&gt;<\/system-out>/g)).toHaveLength(2);
     });
   });
 
