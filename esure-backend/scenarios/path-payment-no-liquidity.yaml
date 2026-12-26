@@ -2,6 +2,7 @@ schemaVersion: 1
 id: path-payment-no-liquidity
 version: 1
 name: Path payment with no available liquidity
+description: Path payment that fails with op_no_issuer because the orderbook has no offers for the EUR hop.
 description: Request a path payment whose intermediate asset is issued by a generated account that was never funded, so the route has no issuer and no offers and the operation fails with op_no_issuer while the recipient balance stays unchanged.
 network: testnet
 accounts:
@@ -23,6 +24,13 @@ assets:
   - id: eur
     type: issued
     code: EUR
+    issuer: issuer
+  - id: usdc
+    type: issued
+    code: USDC
+    issuer: issuer
+steps:
+  - id: recipient-trust-usdc
     issuer: ghost-issuer
   - id: usdc
     type: issued
@@ -34,6 +42,7 @@ steps:
     account: recipient
     asset: usdc
     limit: "1000"
+  - id: path-payment-no-liquidity
   - id: pay-usdc-without-liquidity
     type: pathPaymentStrictReceive
     from: sender
@@ -46,6 +55,7 @@ steps:
       - eur
 assertions:
   - type: stepSucceeded
+    step: recipient-trust-usdc
     step: recipient-trusts-usdc
   - type: stepFailedWith
     step: pay-usdc-without-liquidity
@@ -55,6 +65,7 @@ assertions:
   - type: balanceEquals
     account: recipient
     asset: usdc
+    amount: "0"
     amount: "0"
   - type: trustlineExists
     account: recipient

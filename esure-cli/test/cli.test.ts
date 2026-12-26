@@ -1026,14 +1026,15 @@ describe("CLI commands", () => {
   });
 
   describe("#53 explicit --file selector for run targets", () => {
+    it("rejects --stdin formats that the command does not support", async () => {
+      stderr = [];
+      expect(await invokeCli("validate", "--stdin", "--format", "csv")).toBe(1);
+      expect(stderr.join("\n")).toContain("--stdin requires --format json or --format yaml");
 
-    stderr = [];
-    expect(await invokeCli("validate", "--stdin", "--format", "csv")).toBe(1);
-    expect(stderr.join("\n")).toContain("--stdin requires --format json or --format yaml");
-
-    stderr = [];
-    expect(await invokeCli("run", scenario.id, "--stdin", "--format", "json")).toBe(1);
-    expect(stderr.join("\n")).toContain("only supported by validate");
+      stderr = [];
+      expect(await invokeCli("run", scenario.id, "--stdin", "--format", "json")).toBe(1);
+      expect(stderr.join("\n")).toContain("only supported by validate");
+    });
   });
 });
 
