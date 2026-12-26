@@ -19,15 +19,20 @@ import { parseScenario } from "@esure/backend/src/scenario-loader.js";
 import { createScenarioRegistry } from "@esure/backend/src/scenarios.js";
 import { StellarTestnetGateway } from "@esure/backend/src/stellar-gateway.js";
 import { SafeRunError } from "@esure/backend/src/errors.js";
+import { validateRunReport, RunReportValidationError } from "@esure/backend/src/report-schema.js";
+import { collectDoctorReport } from "./doctor.js";
+import { loadScenarioStdin } from "./scenario-input.js";
+import { parse as parseYaml, stringify as yamlStringify } from "yaml";
+import type { ValidatedScenario, LedgerExecution, LedgerExecutionOptions, RunReport } from "@esure/backend/src/domain.js";
 import { parse as parseYaml } from "yaml";
 import type { ValidatedScenario } from "@esure/backend/src/domain.js";
 import type { LedgerExecution, LedgerExecutionOptions } from "@esure/backend/src/domain.js";
 export { escapeXml, filterXml10, renderJunitCase, sanitizeJunitDiagnostic, MAX_JUNIT_DIAGNOSTIC_BYTES } from "./junit.js";
 import { validateRunReport } from "@esure/backend/src/report-schema.js";
 import { parse as parseYaml, stringify as yamlStringify } from "yaml";
-import type { ValidatedScenario, LedgerExecution, LedgerExecutionOptions } from "@esure/backend/src/domain.js";
-export { escapeXml, renderJunitCase, sanitizeJunitDiagnostic, MAX_JUNIT_DIAGNOSTIC_BYTES } from "./junit.js";
-import { validateRunReport } from "@esure/backend/src/report-schema.js";
+import type { RunReport, ValidatedScenario, LedgerExecution, LedgerExecutionOptions } from "@esure/backend/src/domain.js";
+export { renderJunitCase, sanitizeJunitDiagnostic, MAX_JUNIT_DIAGNOSTIC_BYTES } from "./junit.js";
+import { validateRunReport, RunReportValidationError } from "@esure/backend/src/report-schema.js";
 import { loadSuiteFile, SuiteValidationError } from "./suite-schema.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -60,6 +65,8 @@ export function resolveVersion(): string {
 }
 
 const VERSION = resolveVersion();
+const MINIMUM_NODE_MAJOR_VERSION = 20;
+const MINIMUM_NODE_VERSION = `>=${MINIMUM_NODE_MAJOR_VERSION}`;
 const BUNDLED_SCENARIO_DIR_TIMEOUT_MS = 30_000;
 const MAX_REPORT_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_REPORT_STDIN_BYTES = MAX_REPORT_FILE_BYTES;
@@ -83,6 +90,8 @@ interface CliOptions {
   output?: "human" | "json";
   stdin?: boolean;
   format?: "json" | "yaml";
+  targetFormat?: "json" | "yaml";
+  outputFile?: string;
   help?: boolean;
   version?: boolean;
   search?: string;
@@ -93,6 +102,8 @@ interface CliOptions {
   overwrite?: boolean;
   ascii?: boolean;
   file?: string;
+  targetFormat?: "json" | "yaml";
+  outputFile?: string;
   suiteFile?: string;
   failFast?: boolean;
 }
@@ -166,6 +177,25 @@ function statusMarker(status: string, m: Markers): string {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const HELP_TEXT: Record<string, string> = {
+  list: `
+esure - Stellar Testnet scenario testing toolkit
+
+Usage:
+  esure list                                  List bundled scenarios
+  esure list --search <term>                  Filter scenarios by ID, name, or description
+  esure list --sort id                        Sort scenarios by ID
+  esure show <scenario-id>                    Show a bundled scenario definition
+  esure validate <file>                       Validate a scenario file
+  esure validate --stdin --format <format>    Validate a scenario from standard input
+  esure validate-directory <dir>              Validate scenario files in a directory
+  esure init <file>                           Scaffold a new scenario file
+  esure run <scenario-id>                     Run a bundled scenario
+  esure run <file>                            Run a scenario from file
+  esure run --file <path>                     Run an explicit scenario file
+  esure run-suite <id|file> [<id|file>...]    Run multiple scenarios sequentially
+  esure report validate <file>                Validate an archived run report offline
+  esure completions <shell>                   Generate shell completions
+  esure doctor                               Check Node, package, and lockfile setup
   list: `Usage: esure list [--search <term>] [--sort id] [--output <human|json>] [--ascii]
 
 List available bundled scenarios.
@@ -226,6 +256,7 @@ Options:
 
   report: `Usage: esure report compare <left.json> <right.json>
        esure report validate <file>
+       esure report validate --stdin --format <json|yaml>
 
 Compare or validate archived run reports.`,
 
@@ -309,6 +340,9 @@ Commands:
   format               Convert a validated scenario between JSON and YAML
   report               Compare or validate exported run reports
   run                  Run one bundled scenario or file
+  run-suite            Run bundled scenarios sequentially
+  completions          Print bash or zsh completions
+  doctor               Check Node, package, and lockfile setup without reading secrets
   run-suite            Run bundled scenarios or a suite file sequentially
   completions          Print shell completions (bash, zsh, fish, powershell)
   doctor               Check local prerequisites and Testnet connectivity
@@ -317,7 +351,20 @@ Use "esure <command> --help" for command-specific options and examples.
 Global options: --help, --version, --output, --ascii`);
 }
 
-function showVersion(): void {
+function showVersion(options: CliOptions): void {
+  if (options.output === "json") {
+    const nodeVersion = process.versions.node;
+    const nodeMajorVersion = Number(nodeVersion.split(".")[0]);
+    console.log(JSON.stringify({
+      version: VERSION,
+      runtime: {
+        nodeVersion,
+        minimumNodeVersion: MINIMUM_NODE_VERSION,
+        compatible: Number.isInteger(nodeMajorVersion) && nodeMajorVersion >= MINIMUM_NODE_MAJOR_VERSION,
+      },
+    }, null, 2));
+    return;
+  }
   console.log(`esure v${VERSION}`);
 }
 
@@ -474,8 +521,7 @@ function buildExecutionOptions(
       );
     };
   }
-  const content = await readFilePromises(absolutePath, "utf-8");
-  return parseScenario(content, format);
+  return execOptions;
 }
 
 function renderValidationError(error: unknown, options: CliOptions): void {
@@ -558,6 +604,41 @@ async function listCommand(options: CliOptions): Promise<number> {
 async function validateCommand(loadScenario: () => Promise<ValidatedScenario>, options: CliOptions): Promise<number> {
   try {
     const scenario = await loadScenario();
+    renderValidationSuccess(scenario, options);
+    return 0;
+  } catch (error) {
+    if (options.output === "json") {
+      console.error(JSON.stringify({ error: { message: error instanceof Error ? error.message : String(error) } }, null, 2));
+    } else {
+      console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return 1;
+  }
+}
+
+async function showCommand(scenarioId: string, options: CliOptions): Promise<number> {
+  try {
+    const registry = createScenarioRegistry();
+    const found = registry.find(scenarioId);
+    if (!found) {
+      throw new Error(`Bundled scenario "${scenarioId}" not found. Run "esure list" to see available scenarios.`);
+    }
+
+    const payload = {
+      id: found.id,
+      version: found.version,
+      name: found.name,
+      description: found.description,
+      contentHash: found.contentHash,
+      definition: {
+        schemaVersion: found.schemaVersion,
+        network: found.network,
+        accounts: found.accounts,
+        assets: found.assets,
+        steps: found.steps,
+        assertions: found.assertions,
+      },
+    };
 
     if (options.output === "json") {
       console.log(JSON.stringify(payload, null, 2));
@@ -608,6 +689,10 @@ export async function validateReportStdinCommand(format: "json" | "yaml" | undef
     return 0;
   } catch (error) {
     console.error(JSON.stringify({ valid: false, error: error instanceof Error ? error.message : "Invalid report" }));
+    return 1;
+  }
+}
+
 async function formatCommand(inputPath: string, options: CliOptions): Promise<number> {
   try {
     if (!options.targetFormat) {
@@ -622,7 +707,7 @@ async function formatCommand(inputPath: string, options: CliOptions): Promise<nu
     const { contentHash: _contentHash, ...definition } = await loadScenarioFile(inputPath);
     const formatted = options.targetFormat === "json"
       ? `${JSON.stringify(definition, null, 2)}\n`
-      : stringifyYaml(definition, { lineWidth: 0 });
+      : yamlStringify(definition, { lineWidth: 0 });
 
     if (Buffer.byteLength(formatted, "utf8") > SCENARIO_LIMITS.definitionBytes) {
       throw new ScenarioValidationError([
@@ -1149,7 +1234,7 @@ export function generateJunitXml(runs: JunitRun[]): string {
     const caseLines: string[] = [];
 
     for (const step of steps) {
-      const caseName = escapeXml(`step ${step.id}: ${step.message}`);
+      const caseName = escapeXml(`step:${step.id}`);
       if (step.status === "failed") {
         suiteFail++;
         const msg = escapeXml(step.message);
@@ -1159,12 +1244,18 @@ export function generateJunitXml(runs: JunitRun[]): string {
           `    </testcase>`,
         );
       } else {
-        caseLines.push(`    <testcase classname="${name}" name="${caseName}" time="0"/>`);
+        caseLines.push(
+          `    <testcase classname="${name}" name="${caseName}" time="0">` +
+          `<system-out>${escapeXml(step.message)}</system-out></testcase>`,
+        );
       }
     }
 
+    const assertionOccurrences = new Map<string, number>();
     for (const assertion of assertions) {
-      const caseName = escapeXml(`assertion ${assertion.type}: ${assertion.message}`);
+      const occurrence = assertionOccurrences.get(assertion.type) ?? 0;
+      assertionOccurrences.set(assertion.type, occurrence + 1);
+      const caseName = escapeXml(`assertion:${assertion.type}:${occurrence + 1}`);
       if (assertion.status === "failed") {
         suiteFail++;
         const msg = escapeXml(assertion.message);
@@ -1174,7 +1265,10 @@ export function generateJunitXml(runs: JunitRun[]): string {
           `    </testcase>`,
         );
       } else {
-        caseLines.push(`    <testcase classname="${name}" name="${caseName}" time="0"/>`);
+        caseLines.push(
+          `    <testcase classname="${name}" name="${caseName}" time="0">` +
+          `<system-out>${escapeXml(assertion.message)}</system-out></testcase>`,
+        );
       }
     }
 
@@ -1892,14 +1986,17 @@ async function runSuiteFileCommand(
 // ─────────────────────────────────────────────────────────────────────────────
 
 async function doctorCommand(options: CliOptions): Promise<number> {
+  const report = await collectDoctorReport({});
+  const checks = report.checks;
+  const allOk = report.ok;
   const checks: Array<{ id: string; label: string; status: "pass" | "warning" | "fail"; detail?: string }> = [];
 
   const nodeVer = process.versions.node;
   const major = parseInt(nodeVer.split(".")[0], 10);
   checks.push({
     id: "node",
-    label: "Node.js >= 20",
-    status: major >= 20 ? "pass" : "fail",
+    label: `Node.js ${MINIMUM_NODE_VERSION}`,
+    status: major >= MINIMUM_NODE_MAJOR_VERSION ? "pass" : "fail",
     detail: `v${nodeVer}`,
   });
 
@@ -1931,6 +2028,17 @@ async function doctorCommand(options: CliOptions): Promise<number> {
       : "pass";
   const exitCode = status === "pass" ? 0 : status === "warning" ? 1 : 2;
   if (options.output === "json") {
+    console.log(JSON.stringify({ ok: allOk, checks }, null, 2));
+  } else {
+    console.log("\nDoctor report:\n");
+    for (const check of checks) {
+      const icon = check.ok ? "✓" : "✗";
+      console.log(`  ${icon} ${check.label}${check.detail ? ` (${check.detail})` : ""}`);
+    }
+    const hints = checks.filter((check) => !check.ok && check.hint);
+    if (hints.length > 0) {
+      console.log("\nRepair guidance:");
+      for (const check of hints) console.log(`  - ${check.label}: ${check.hint}`);
     console.log(JSON.stringify({
       status,
       ok: status === "pass",
@@ -2177,7 +2285,7 @@ export async function main(): Promise<number> {
   }
 
   if (options.version) {
-    showVersion();
+    showVersion(options);
     return 0;
   }
 
@@ -2186,7 +2294,8 @@ export async function main(): Promise<number> {
     return 0;
   }
 
-  if ((options.stdin || options.format !== undefined) && command !== "validate") {
+  const reportValidateStdin = command === "report" && args[0] === "validate" && options.stdin;
+  if ((options.stdin || options.format !== undefined) && command !== "validate" && !reportValidateStdin) {
     console.error("Error: --stdin and --format are only supported by validate");
     return 1;
   }
@@ -2249,26 +2358,24 @@ export async function main(): Promise<number> {
       }
       return validateDirectoryCommand(args[0], options);
     case "report":
-      if (args[0] !== "validate" || args.length !== 1 || !options.stdin) {
-        console.error(JSON.stringify({ valid: false, error: "Usage: esure report validate --stdin --format <json|yaml>" }));
-        return 1;
-      }
-      return validateReportStdinCommand(options.format);
-    case "run":
-
-    case "init":
-      if (args.length === 0) {
-        console.error("Error: Missing file path argument");
-        console.error("Usage: esure init <file>");
-        return 1;
-      }
-      return initCommand(args[0], options);
-
-    case "report":
       if (args[0] === "validate") {
-        if (args.length < 2) {
-          console.error("Error: Missing file path argument");
-          console.error("Usage: esure report validate <file>");
+        if (options.stdin) {
+          if (args.length !== 1) {
+            reportArgumentError(
+              "Do not provide a file path when using --stdin",
+              "Usage: esure report validate --stdin --format <json|yaml>",
+              options.output,
+            );
+            return 1;
+          }
+          return validateReportStdinCommand(options.format);
+        }
+        if (args.length !== 2) {
+          reportArgumentError(
+            args.length < 2 ? "Missing file path argument" : "Unexpected argument(s) for report validate",
+            "Usage: esure report validate <file>",
+            options.output,
+          );
           return 1;
         }
         return reportValidateCommand(args[1], options);
@@ -2286,10 +2393,18 @@ export async function main(): Promise<number> {
       }
       reportArgumentError(
         `Unknown report sub-command "${args[0] ?? ""}"`,
-        "Usage: esure report validate <file>",
+        "Usage: esure report validate <file> | esure report compare <left.json> <right.json>",
         options.output,
       );
       return 1;
+
+    case "init":
+      if (args.length === 0) {
+        console.error("Error: Missing file path argument");
+        console.error("Usage: esure init <file>");
+        return 1;
+      }
+      return initCommand(args[0], options);
 
     case "run": {
       if (options.file !== undefined && args.length > 0) {

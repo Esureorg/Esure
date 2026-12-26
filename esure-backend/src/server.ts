@@ -57,6 +57,8 @@ async function shutdownWithLogger(signal: string): Promise<void> {
   process.exit(code);
 }
 
+process.once("SIGTERM", () => { shutdown("SIGTERM").catch((err) => { app.log.error(err, "Fatal during SIGTERM shutdown"); process.exit(1); }); });
+process.once("SIGINT",  () => { shutdown("SIGINT").catch((err)  => { app.log.error(err, "Fatal during SIGINT shutdown");  process.exit(1); }); });
 process.once("SIGTERM", () => { shutdownWithLogger("SIGTERM").catch((err) => { app.log.error(err, "Fatal during SIGTERM"); process.exit(1); }); });
 process.once("SIGINT",  () => { shutdownWithLogger("SIGINT").catch((err)  => { app.log.error(err, "Fatal during SIGINT");  process.exit(1); }); });
 

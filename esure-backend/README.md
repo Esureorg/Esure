@@ -51,7 +51,9 @@ setup without bundling binaries, and the command to rerun the integration test.
 The default runner limits each step to 30 seconds, each run to 120 seconds,
 graceful shutdown to 30 seconds, and concurrent execution to two runs. The
 shutdown deadline can be configured from 1 to 120 seconds with
-`SHUTDOWN_TIMEOUT_MS`. Request rates, in-memory retention, body size, and
+`SHUTDOWN_TIMEOUT_MS`; when the deadline expires, active executions are aborted
+and their terminal reports are settled before persistence closes. Request rates,
+in-memory retention, body size, and
 concurrency are configurable through the bounded values documented in
 `.env.example`. The process-local idempotency store defaults to 1,000 entries
 and 24 hours (`IDEMPOTENCY_MAX_ENTRIES` and `IDEMPOTENCY_RETENTION_MS`); its

@@ -1,6 +1,8 @@
 schemaVersion: 1
 id: path-payment-sendmax-exceeded
 version: 1
+name: Path payment sendMax exceeded
+description: Strict-receive path payment that fails with op_too_few_offers because sendMax cannot cover the required source amount.
 name: Path payment strict receive exceeds sendMax
 description: Build a valid XLM through EUR to USDC route, then bound the strict-receive payment with a sendMax below the required source amount so Stellar rejects it with op_too_few_offers and the destination balance is unchanged.
 network: testnet
@@ -29,6 +31,55 @@ assets:
     code: USDC
     issuer: issuer
 steps:
+  - id: sender-trusts-eur
+    type: changeTrust
+    account: sender
+    asset: eur
+    limit: "1000"
+  - id: sender-trusts-usdc
+    type: changeTrust
+    account: sender
+    asset: usdc
+    limit: "1000"
+  - id: market-maker-trusts-eur
+    type: changeTrust
+    account: market-maker
+    asset: eur
+    limit: "1000"
+  - id: market-maker-trusts-usdc
+    type: changeTrust
+    account: market-maker
+    asset: usdc
+    limit: "1000"
+  - id: recipient-trusts-eur
+    type: changeTrust
+    account: recipient
+    asset: eur
+    limit: "1000"
+  - id: recipient-trusts-usdc
+    type: changeTrust
+    account: recipient
+    asset: usdc
+    limit: "1000"
+  - id: fund-sender-xlm
+    type: payment
+    from: issuer
+    to: sender
+    asset: xlm
+    amount: "100"
+  - id: fund-market-maker-xlm
+    type: payment
+    from: issuer
+    to: market-maker
+    asset: xlm
+    amount: "100"
+  - id: fund-market-maker-eur
+    type: payment
+    from: issuer
+    to: market-maker
+    asset: eur
+    amount: "1000"
+  - id: fund-market-maker-usdc
   - id: market-maker-trusts-eur
     type: changeTrust
     account: market-maker
@@ -55,6 +106,7 @@ steps:
     from: issuer
     to: market-maker
     asset: usdc
+    amount: "1000"
     amount: "100"
   - id: offer-eur-for-xlm
     type: manageSellOffer

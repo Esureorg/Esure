@@ -15,6 +15,16 @@ point directly so they work from this repository checkout.
 
 ## Usage
 
+### Machine-readable version
+
+The existing human version output is unchanged. Add `--output json` to emit
+the package version and whether the current Node.js runtime meets the required
+`>=20` minimum:
+
+```bash
+node ./dist/cli.js --version --output json
+```
+
 ### List bundled scenarios
 
 ```bash
@@ -333,6 +343,22 @@ are rejected before parsing.
 See [Offline Report Validation in CI](../esure-docs/CI_INTEGRATION.md#offline-report-validation-in-ci)
 for copyable CI pipelines, artifact handling, and sanitized good/bad examples.
 
+### `esure report compare <left.json> <right.json>`
+
+Compares two saved, schema-valid Testnet reports locally. It makes no network
+requests and does not execute scenarios. `--output json` emits a deterministic
+comparison object; the default human output summarizes provenance, status,
+step/assertion evidence, summaries, and errors.
+
+**Exit codes:**
+- `0`: Reports are equal
+- `1`: A file is unreadable, malformed, incompatible, or outside the report schema
+- `2`: Both reports are valid but differ
+
+```bash
+esure report compare ./before.json ./after.json --output json
+```
+
 ### `esure run <target>`
 
 Executes a scenario on Stellar Testnet.
@@ -549,7 +575,7 @@ Result: PASSED
 
 ### JUnit XML output (`--junit <path>`)
 
-Both `run` and `run-suite` can emit a JUnit XML artifact via `--junit <path>` (alias `--junit-file <path>`), independent of console `--output` mode. Each scenario maps to one `<testsuite>`, each step and assertion maps to one `<testcase>` with fixed `time="0"`, failed steps and assertions emit `<failure>`, execution-level errors emit a synthetic `<error type="ExecutionError">`, and `--fail-fast` unexecuted scenarios emit `<skipped/>`.
+Both `run` and `run-suite` can emit a JUnit XML artifact via `--junit <path>` (alias `--junit-file <path>`), independent of console `--output` mode. Each scenario maps to one `<testsuite>`; step testcase names use stable step IDs, and assertion testcase names use assertion type plus occurrence. Readable messages remain available in `<system-out>` or failure details. Every testcase has fixed `time="0"`, execution-level errors emit a synthetic `<error type="ExecutionError">`, and `--fail-fast` unexecuted scenarios emit `<skipped/>`.
 
 See the [CI Integration Guide — JUnit XML Output](../esure-docs/CI_INTEGRATION.md#junit-xml-output) for the full element mapping table, duration semantics, sanitized XML examples, and CI consumer differences (GitHub Actions, GitLab CI, Jenkins, CircleCI, and Azure Pipelines).
 

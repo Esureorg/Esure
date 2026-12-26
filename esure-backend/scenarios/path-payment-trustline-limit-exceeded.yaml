@@ -2,6 +2,7 @@ schemaVersion: 1
 id: path-payment-trustline-limit-exceeded
 version: 1
 name: Path payment exceeding destination trustline limit
+description: Path payment that fails with op_line_full because the delivered amount exceeds the recipient's USDC trustline limit.
 description: Deliver a path payment whose conversion succeeds up to crediting, but the recipient trustline limit is below the delivered amount so Stellar rejects the operation with op_line_full and the destination balance is unchanged.
 network: testnet
 accounts:
@@ -29,6 +30,12 @@ assets:
     code: USDC
     issuer: issuer
 steps:
+  - id: sender-trusts-eur
+    type: changeTrust
+    account: sender
+    asset: eur
+    limit: "1000"
+  - id: recipient-trusts-usdc-limited
   - id: recipient-trusts-usdc-with-low-limit
     type: changeTrust
     account: recipient
@@ -44,17 +51,21 @@ steps:
     account: market-maker
     asset: usdc
     limit: "1000"
+  - id: fund-market-maker-eur
   - id: issuer-funds-market-maker-eur
     type: payment
     from: issuer
     to: market-maker
     asset: eur
+    amount: "1000"
+  - id: fund-market-maker-usdc
     amount: "100"
   - id: issuer-funds-market-maker-usdc
     type: payment
     from: issuer
     to: market-maker
     asset: usdc
+    amount: "1000"
     amount: "100"
   - id: offer-eur-for-xlm
     type: manageSellOffer
@@ -70,6 +81,7 @@ steps:
     buyingAsset: eur
     amount: "100"
     price: "1"
+  - id: path-payment-exceeds-destination-trustline-limit
   - id: pay-usdc-over-recipient-limit
     type: pathPaymentStrictReceive
     from: sender
@@ -90,6 +102,10 @@ assertions:
     account: recipient
     asset: usdc
     amount: "0"
+  - type: balanceEquals
+    account: market-maker
+    asset: usdc
+    amount: "1000"
   - type: trustlineLimitEquals
     account: recipient
     asset: usdc

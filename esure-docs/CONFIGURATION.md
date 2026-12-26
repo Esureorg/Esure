@@ -13,14 +13,14 @@
 | `STELLAR_FRIENDBOT_URL` | backend | `https://friendbot.stellar.org` | Must be exactly `https://friendbot.stellar.org` | No | Friendbot base URL. Locked to the official Testnet friendbot — any other URL throws at startup. |
 | `RUN_TIMEOUT_MS` | backend | `120000` | 1000–600000 (integer, ms) | No | Maximum wall-clock time a scenario run may take before it is forcibly cancelled. |
 | `STEP_TIMEOUT_MS` | backend | `30000` | 500–120000 (integer, ms) | No | Maximum wall-clock time a single step within a run may take. |
-| `SHUTDOWN_TIMEOUT_MS` | backend | `30000` | 1000–120000 (integer, ms) | No | Graceful-shutdown window: how long the server waits for in-flight requests to drain before exiting. |
+| `SHUTDOWN_TIMEOUT_MS` | backend | `30000` | 1000–120000 (integer, ms) | No | Graceful-shutdown window: how long the server waits for active runs before aborting them; terminal reports are settled before persistence closes. |
 | `MAX_CONCURRENT_RUNS` | backend | `2` | 1–20 (integer) | No | Maximum number of scenario runs that may execute simultaneously. |
 | `MAX_CONCURRENT_FRIENDBOT_REQUESTS` | backend | `5` | 1–50 (integer) | No | Per-run cap on concurrent Friendbot funding calls. Global peak can reach `MAX_CONCURRENT_RUNS × this value`. |
 | `MAX_STORED_RUNS` | backend | `500` | 10–10000 (integer) | No | Maximum run results kept in the in-memory catalogue before the oldest are evicted. |
 | `RUN_RETENTION_MS` | backend | `3600000` | 60000–86400000 (integer, ms) | No | How long a completed run result is kept before eviction (1 hour default). |
 | `RATE_LIMIT_MAX` | backend | `120` | 1–10000 (integer) | No | Maximum requests per IP within the rate-limit window (all endpoints). |
 | `RUN_RATE_LIMIT_MAX` | backend | `10` | 1–1000 (integer) | No | Maximum run-start requests per IP within the rate-limit window. |
-| `RATE_LIMIT_WINDOW_MS` | backend | `60000` | 1000–3600000 (integer, ms) | No | Sliding window duration for both rate limiters. |
+| `RATE_LIMIT_WINDOW_MS` | backend | `60000` | 1000–3600000 (integer, ms) | No | Fixed-window duration for both per-client rate limiters. `X-RateLimit-Reset` reports integer seconds until the next window boundary; the first request starts a window. |
 | `BODY_LIMIT_BYTES` | backend | `16384` | 1024–1048576 (integer, bytes) | No | Maximum request body size accepted by the HTTP server (16 KB default). |
 | `METRICS_ENABLED` | backend | `false` | `true`, `false` | No | Enables the Prometheus metrics endpoint when `true`. |
 | `PERSISTENCE_MODE` | backend | `disabled` | `disabled`, `published` | No | Set to `published` to activate PostgreSQL-backed storage. Requires `DATABASE_URL`. Startup fails closed if `published` is set without a database URL. |

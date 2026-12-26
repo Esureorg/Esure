@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp, closeAfterDrain, type AppInstance } from "../src/app.js";
-import type { LedgerExecution, LedgerGateway, Scenario } from "../src/domain.js";
+import type { LedgerExecution, LedgerExecutionOptions, LedgerGateway, Scenario } from "../src/domain.js";
 import type { AppConfig } from "../src/config.js";
 import { SafeRunError } from "../src/errors.js";
 import { DatabaseUnavailableError } from "../src/database.js";
@@ -50,12 +50,14 @@ function createApp(options: {
   config?: AppConfig;
   ledger?: LedgerGateway;
   clock?: () => number;
+  monotonicClock?: () => number;
   runLogger?: { info(fields: RunLifecycleLog): void };
 } = {}) {
   const app = buildApp({
     config: options.config ?? config,
     ledger: options.ledger ?? ledger,
     ...(options.clock ? { clock: options.clock } : {}),
+    ...(options.monotonicClock ? { monotonicClock: options.monotonicClock } : {}),
     ...(options.runLogger ? { runLogger: options.runLogger } : {}),
   });
   apps.push(app);
@@ -92,6 +94,28 @@ describe("Esure API", () => {
     const response = await createApp().inject({ method: "GET", url: "/health" });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ status: "ok", network: "testnet" });
+  });
+
+  it("exposes fixed-window reset seconds and starts a new window at the exact boundary", async () => {
+    let now = 0;
+    const app = createApp({
+      config: { ...config, rateLimitMax: 1, rateLimitWindowMs: 1_000 },
+      monotonicClock: () => now,
+    });
+
+    const first = await app.inject({ method: "GET", url: "/ready" });
+    expect(first.statusCode).toBe(200);
+    expect(first.headers["x-ratelimit-reset"]).toBe("1");
+
+    const limited = await app.inject({ method: "GET", url: "/ready" });
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers["x-ratelimit-reset"]).toBe("1");
+
+    now = 1_000;
+    const nextWindow = await app.inject({ method: "GET", url: "/ready" });
+    expect(nextWindow.statusCode).toBe(200);
+    expect(nextWindow.headers["x-ratelimit-remaining"]).toBe("0");
+    expect(nextWindow.headers["x-ratelimit-reset"]).toBe("1");
   });
 
   it("disables process metrics unless explicitly enabled", async () => {
@@ -693,21 +717,67 @@ describe("graceful shutdown", () => {
   expect(await runs.get(run.id)).toMatchObject({ status: "passed", completedAt: expect.any(String) });
   });
 
-  it("closes persistence when the bounded drain deadline expires and clears its timer", async () => {
+  it("aborts at the drain deadline, settles the report before close, and ignores late gateway callbacks", async () => {
     vi.useFakeTimers();
     try {
-      const pendingDrain = new Promise<void>(() => {});
-      const persistenceClose = vi.fn(async () => {});
+      let executionOptions: LedgerExecutionOptions | undefined;
+      let resolveExecution!: (execution: LedgerExecution) => void;
+      const gateway: LedgerGateway = {
+        execute: vi.fn((_scenario, options) => {
+          executionOptions = options;
+          return new Promise<LedgerExecution>((resolve) => { resolveExecution = resolve; });
+        }),
+      };
+      const store = new InMemoryRunStore();
+      const runs = new RunService(store, gateway, {
+        maxConcurrentRuns: 1,
+        runTimeoutMs: 10_000,
+        stepTimeoutMs: 1_000,
+      });
+      const scenario = createScenarioRegistry().find("xlm-payment")!;
+      const run = await runs.start(scenario);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(gateway.execute).toHaveBeenCalledOnce();
+
+      let statusAtClose: string | undefined;
       const app = {
-        runs: { drain: () => pendingDrain, cancelActive: vi.fn() },
-        close: async () => { await persistenceClose(); },
+        runs,
+        close: async () => { statusAtClose = (await runs.get(run.id))?.status; },
       };
       const closing = closeAfterDrain(app, 100);
 
       await vi.advanceTimersByTimeAsync(100);
       await closing;
 
-      expect(persistenceClose).toHaveBeenCalledOnce();
+      expect(statusAtClose).toBe("failed");
+      expect(await runs.get(run.id)).toMatchObject({
+        status: "failed",
+        error: { code: "SERVER_SHUTDOWN" },
+      });
+      expect(runs.getMetrics().activeRuns).toBe(0);
+
+      executionOptions?.onStep?.({
+        id: "late-step",
+        type: "payment",
+        status: "passed",
+        message: "Late callback",
+      });
+      executionOptions?.onAssertion?.({
+        type: "accountExists",
+        status: "passed",
+        expected: true,
+        actual: true,
+        message: "Late callback",
+      });
+      resolveExecution({ steps: [], assertions: [] });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(await runs.get(run.id)).toMatchObject({
+        status: "failed",
+        error: { code: "SERVER_SHUTDOWN" },
+        steps: [],
+        assertions: [],
+      });
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

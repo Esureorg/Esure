@@ -4,6 +4,7 @@ interface RateLimitResult {
   allowed: boolean;
   remaining: number;
   retryAfterSeconds: number;
+  resetAfterSeconds: number;
 }
 
 interface Bucket {
@@ -37,10 +38,12 @@ export class FixedWindowRateLimiter {
     }
     bucket.count += 1;
     const allowed = bucket.count <= limit;
+    const resetAfterSeconds = Math.max(0, Math.ceil((bucket.resetAt - now) / 1_000));
     return {
       allowed,
       remaining: Math.max(0, limit - bucket.count),
-      retryAfterSeconds: Math.max(1, Math.ceil((bucket.resetAt - now) / 1_000)),
+      retryAfterSeconds: Math.max(1, resetAfterSeconds),
+      resetAfterSeconds,
     };
   }
 

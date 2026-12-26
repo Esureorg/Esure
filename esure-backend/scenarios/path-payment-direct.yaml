@@ -1,6 +1,8 @@
 schemaVersion: 1
 id: path-payment-direct
 version: 1
+name: Direct path payment
+description: Direct XLM to USDC path payment with an empty path, verifying the recipient receives the destination amount.
 name: Direct strict-receive path payment
 description: Convert XLM to test-issued USDC across a single direct orderbook offer with an empty intermediate path and verify the exact delivered destination balance and the sender's fee-aware XLM spend.
 network: testnet
@@ -20,11 +22,20 @@ accounts:
 assets:
   - id: xlm
     type: native
+  - id: eur
+    type: issued
+    code: EUR
+    issuer: issuer
   - id: usdc
     type: issued
     code: USDC
     issuer: issuer
 steps:
+  - id: market-maker-trusts-eur
+    type: changeTrust
+    account: market-maker
+    asset: eur
+    limit: "1000"
   - id: market-maker-trusts-usdc
     type: changeTrust
     account: market-maker
@@ -35,11 +46,32 @@ steps:
     account: recipient
     asset: usdc
     limit: "1000"
+  - id: fund-market-maker-eur
+    type: payment
+    from: issuer
+    to: market-maker
+    asset: eur
+    amount: "1000"
+  - id: fund-market-maker-usdc
   - id: issuer-funds-market-maker-usdc
     type: payment
     from: issuer
     to: market-maker
     asset: usdc
+    amount: "1000"
+  - id: offer-eur-for-xlm
+    type: manageSellOffer
+    account: market-maker
+    sellingAsset: eur
+    buyingAsset: xlm
+    amount: "1000"
+    price: "1"
+  - id: offer-usdc-for-eur
+    type: manageSellOffer
+    account: market-maker
+    sellingAsset: usdc
+    buyingAsset: eur
+    amount: "1000"
     amount: "100"
   - id: offer-usdc-for-xlm
     type: manageSellOffer

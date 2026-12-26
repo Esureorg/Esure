@@ -1,28 +1,31 @@
-# Esure
+# Esure Docs
 
-[![Monorepo CI](https://github.com/Esureorg/Esure/actions/workflows/ci.yml/badge.svg)](https://github.com/Esureorg/Esure/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Stellar: Testnet](https://img.shields.io/badge/Stellar-Testnet-7C3AED)](https://developers.stellar.org/docs/networks/testnet)
+The documentation source for the Esure project.
 
-**Test with confidence. Build on Stellar.**
+## Product definition
 
-Esure is an open-source testing and simulation toolkit that helps developers
-validate Stellar payment flows before integrating them into production
-applications. It turns multi-step Testnet operations into repeatable scenarios
-with structured reports, transaction links, balance changes, and readable
-failure explanations.
+- [MVP specification](./MVP.md)
+- [System architecture](./ARCHITECTURE.md)
+- [Backend API contract](./API.md)
+- [Scenario format](./SCENARIOS.md)
+- [Issued asset payment lifecycle](./LIFECYCLE_ISSUED_ASSET_PAYMENT.md)
+- [Clean-room Windows and Unix setup](./CLEAN_ROOM_SETUP.md)
+- [Testnet safety checklist](./TESTNET_SAFETY_CHECKLIST.md)
+- [Live Testnet smoke-run guide](./TESTNET_SMOKE_GUIDE.md)
+- [Privacy and retention](./PRIVACY_AND_RETENTION.md)
+- [Contributor backlog](./BACKLOG.md)
 
-> [!IMPORTANT]
-> Esure is an MVP built exclusively for Stellar Testnet. It must not be used for
-> Mainnet transactions or real-value assets.
+## Planned content
 
-## Live services
+- Product overview and quick start
+- Scenario authoring guide
+- Frontend and backend integration guides
+- API reference
+- Soroban contract reference
+- Architecture and security decisions
+- Maintainer and contributor guides
 
-| Service | URL |
-| --- | --- |
-| Web dashboard | [esure-testnet.vercel.app](https://esure-testnet.vercel.app) |
-| Backend health | [esure.onrender.com/health](https://esure.onrender.com/health) |
-| OpenAPI document | [esure.onrender.com/openapi.json](https://esure.onrender.com/openapi.json) |
+## Status
 
 The Render free service may sleep after inactivity, so its first response can
 take longer than subsequent requests.
@@ -33,6 +36,7 @@ take longer than subsequent requests.
 
 ## Capabilities
 
+- **30 Bundled Scenarios**: XLM payments, issued assets, trustlines, expected failures, multi-op transactions (Testnet only)
 - **35 Bundled Scenarios**: XLM payments, issued assets, trustlines, path payments, issuer controls, expected failures, multi-op transactions, offer management (Testnet only)
 - **Developer-Friendly Errors**: Plain-English explanations for 30+ Stellar error codes with causes and fix suggestions
 - **Command-Line Interface**: Run scenarios from terminal or CI pipelines (run from source; not yet published to npm)
@@ -68,6 +72,42 @@ Unlike Stellar Lab, which requires manual step-through and copy/paste workflow, 
 
 ## Bundled scenarios
 
+Esure includes 30 bundled scenarios for Testnet integration testing. Each
+scenario ID links to its definition file under
+[`esure-backend/scenarios`](esure-backend/scenarios):
+
+| Scenario | Purpose | Expected result |
+| --- | --- | --- |
+| [`xlm-payment`](esure-backend/scenarios/xlm-payment.yaml) | Fund two accounts, transfer 5 XLM, verify balance change | Pass |
+| [`account-missing`](esure-backend/scenarios/account-missing.yaml) | Verify a generated account that is never funded is absent after a zero-operation scenario | Pass; account absent |
+| [`issued-asset-payment`](esure-backend/scenarios/issued-asset-payment.json) | Create TESTUSD trustline, issue 100 TESTUSD, verify balance | Pass |
+| [`issued-asset-holder-transfer`](esure-backend/scenarios/issued-asset-holder-transfer.yaml) | Issue 100 TESTUSD to a sender, who transfers 40 to a second holder | Pass |
+| [`issued-asset-partial-redemption-transfer`](esure-backend/scenarios/issued-asset-partial-redemption-transfer.yaml) | Redeem 30 of 100 TESTUSD, then transfer 20 of the remainder to another holder | Pass; holder balances are 50 and 20 |
+| [`missing-trustline`](esure-backend/scenarios/missing-trustline.yaml) | Attempt issued-asset payment without recipient trustline | Controlled `op_no_trust` failure |
+| [`sender-missing-trustline`](esure-backend/scenarios/sender-missing-trustline.yaml) | Attempt issued-asset payment from a funded, non-issuer sender without a trustline | Controlled `op_src_no_trust` failure |
+| [`insufficient-xlm-balance`](esure-backend/scenarios/insufficient-xlm-balance.yaml) | Attempt to send more XLM than available in account | Controlled `op_underfunded` failure |
+| [`unfunded-destination`](esure-backend/scenarios/unfunded-destination.yaml) | Pay a generated destination that has not been funded or created on the ledger | Controlled `tx_failed/op_no_destination` failure |
+| [`payment-with-memo`](esure-backend/scenarios/payment-with-memo.yaml) | Send XLM with a text memo and verify it on the confirmed transaction | Pass |
+| [`text-memo-28-byte-boundary`](esure-backend/scenarios/text-memo-28-byte-boundary.yaml) | Send XLM with a text memo at the maximum 28-byte UTF-8 boundary and verify it on the confirmed Testnet transaction | Pass on Testnet |
+| [`multi-operation-transaction`](esure-backend/scenarios/multi-operation-transaction.yaml) | Execute trustline + payment atomically in single tx | Pass |
+| [`trustline-limit-exceeded`](esure-backend/scenarios/trustline-limit-exceeded.yaml) | Attempt payment exceeding trustline limit | Controlled `op_line_full` failure |
+| [`trustline-limit-exact`](esure-backend/scenarios/trustline-limit-exact.yaml) | Pay exactly the fractional trustline limit and verify the final balance | Pass |
+| [`trustline-balance-reduction`](esure-backend/scenarios/trustline-balance-reduction.yaml) | Attempt to lower an issued-asset trustline below its current balance | Controlled `op_invalid_limit` failure; balance unchanged |
+| [`trustline-already-exists`](esure-backend/scenarios/trustline-already-exists.yaml) | Multiple payments using existing trustline | Pass |
+| [`trustline-removal`](esure-backend/scenarios/trustline-removal.yaml) | Create an empty trustline and remove it by setting limit to zero | Pass |
+| [`trustlines-without-selling-balance`](esure-backend/scenarios/trustlines-without-selling-balance.yaml) | Offer with trustlines but no issued selling balance | Controlled `op_underfunded` failure |
+| [`basic-payment-with-checks`](esure-backend/scenarios/basic-payment-with-checks.yaml) | Send XLM and verify both accounts exist after transaction | Pass |
+| [`minimum-xlm-payment`](esure-backend/scenarios/minimum-xlm-payment.yaml) | Send minimum viable XLM amount (1 stroop = 0.0000001 XLM) | Pass |
+| [`minimum-issued-asset-payment`](esure-backend/scenarios/minimum-issued-asset-payment.yaml) | Transfer the smallest issued-asset unit between holders | Pass; sender and recipient balances are exact |
+| [`same-code-different-issuers`](esure-backend/scenarios/same-code-different-issuers.yaml) | Verify assets with the same code but different issuers are treated independently | Pass; issuers kept independent |
+| [`path-payment-direct`](esure-backend/scenarios/path-payment-direct.yaml) | Direct XLM to USDC path payment with an empty path, verifying the recipient receives the destination amount | Pass on Testnet |
+| [`path-payment-missing-trustline`](esure-backend/scenarios/path-payment-missing-trustline.yaml) | Create valid Testnet offers but omit the recipient destination-asset trustline so a path payment fails before crediting the destination asset | Controlled failure before destination credit |
+| [`path-payment-no-liquidity`](esure-backend/scenarios/path-payment-no-liquidity.yaml) | Path payment between freshly generated issued assets with no offers | Controlled no-liquidity failure; recipient balance unchanged; scenario continues |
+| [`path-payment-sendmax-exceeded`](esure-backend/scenarios/path-payment-sendmax-exceeded.yaml) | Strict-receive path payment where `sendMax` cannot cover the required source amount | Controlled `op_too_few_offers` failure |
+| [`path-payment-trustline-limit-exceeded`](esure-backend/scenarios/path-payment-trustline-limit-exceeded.yaml) | Path conversion delivering more than the destination trustline limit | Controlled `op_line_full` failure; destination balance unchanged |
+| [`path-payment-strict-send`](esure-backend/scenarios/path-payment.yaml) | Create two Testnet orderbook offers and route a fixed XLM send amount through EUR to deliver test-issued USDC via strict send | Pass on Testnet |
+| [`path-payment-strict-send-below-dest-min`](esure-backend/scenarios/strict-send-below-dest-min.yaml) | Strict-send XLM through isolated EUR liquidity with a `destMin` the offers cannot meet | Controlled `op_under_dest_min` failure; issued balances unchanged |
+| [`recovery-after-expected-failure`](esure-backend/scenarios/recovery-after-expected-failure.json) | Attempt an asset payment without a trustline (fails), create the trustline, then retry the payment (succeeds) | Pass; execution continues after the matched expected failure |
 Esure includes 35 bundled scenarios for Testnet integration testing. Each
 scenario ID links to its definition file under the
 `esure-backend/scenarios` directory:
@@ -363,6 +403,21 @@ npm run check
 
 Normal automated tests do not submit real transactions. The opt-in Testnet
 smoke test is documented in the [backend README](esure-backend/README.md).
+
+### Repository doctor
+
+From the repository root, run `npm run doctor` to check Node.js, the package
+lockfile (including npm workspace synchronization), workspace manifests,
+installed dependencies, and the CLI build artifact:
+
+```bash
+npm run doctor
+npm run doctor -- --output json
+```
+
+Each check prints its status and, when it fails, a safe repair command. The
+doctor never reads or prints secret environment values, and it exits non-zero
+when any check fails so it can be used as a fast local or CI gate.
 
 ## Persistence
 
