@@ -1605,6 +1605,19 @@ describe("#57 derive --version from package metadata", () => {
     expect(await invokeCli("--version")).toBe(0);
     expect(stdout.join("\n")).toBe("esure v0.1.0");
   });
+
+  it("emits package and Node runtime compatibility as JSON", async () => {
+    expect(await invokeCli("--version", "--output", "json")).toBe(0);
+    expect(stderr).toEqual([]);
+    expect(JSON.parse(stdout.join("\n"))).toEqual({
+      version: "0.1.0",
+      runtime: {
+        nodeVersion: process.versions.node,
+        minimumNodeVersion: ">=20",
+        compatible: Number(process.versions.node.split(".")[0]) >= 20,
+      },
+    });
+  });
 });
 
 
@@ -1675,6 +1688,37 @@ describe("#494 exit code contract", () => {
     mocks.readFile.mockResolvedValueOnce("{");
     mocks.readFile.mockResolvedValueOnce(JSON.stringify(runReport));
     expect(await invokeCli("report", "compare", "left.json", "right.json")).toBe(1);
+  });
+
+  it("compares validated reports offline and emits deterministic JSON", async () => {
+    const report = JSON.stringify(runReport);
+    mocks.readFile.mockResolvedValueOnce(report);
+    mocks.readFile.mockResolvedValueOnce(report);
+
+    expect(await invokeCli("report", "compare", "left.json", "right.json", "--output", "json")).toBe(0);
+    expect(JSON.parse(stdout.join("\n"))).toMatchObject({
+      equal: true,
+      exitCode: 0,
+      provenance: { same: true },
+      status: { same: true, left: "passed", right: "passed" },
+    });
+    const firstOutput = stdout.join("\n");
+    stdout = [];
+    process.exitCode = undefined;
+    mocks.readFile.mockResolvedValueOnce(report);
+    mocks.readFile.mockResolvedValueOnce(report);
+    expect(await invokeCli("report", "compare", "left.json", "right.json", "--output", "json")).toBe(0);
+    expect(stdout.join("\n")).toBe(firstOutput);
+    expect(mocks.gatewayConstructed).not.toHaveBeenCalled();
+  });
+
+  it("rejects reports outside the validated Testnet schema before comparing", async () => {
+    mocks.readFile.mockResolvedValueOnce(JSON.stringify({ ...runReport, network: "mainnet" }));
+    mocks.readFile.mockResolvedValueOnce(JSON.stringify(runReport));
+
+    expect(await invokeCli("report", "compare", "left.json", "right.json", "--output", "json")).toBe(1);
+    expect(JSON.parse(stderr.join("\n")).error.message).toContain("invalid");
+    expect(mocks.gatewayConstructed).not.toHaveBeenCalled();
   });
 
   it.each([

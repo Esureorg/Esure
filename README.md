@@ -1,28 +1,31 @@
-# Esure
+# Esure Docs
 
-[![Monorepo CI](https://github.com/Esureorg/Esure/actions/workflows/ci.yml/badge.svg)](https://github.com/Esureorg/Esure/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Stellar: Testnet](https://img.shields.io/badge/Stellar-Testnet-7C3AED)](https://developers.stellar.org/docs/networks/testnet)
+The documentation source for the Esure project.
 
-**Test with confidence. Build on Stellar.**
+## Product definition
 
-Esure is an open-source testing and simulation toolkit that helps developers
-validate Stellar payment flows before integrating them into production
-applications. It turns multi-step Testnet operations into repeatable scenarios
-with structured reports, transaction links, balance changes, and readable
-failure explanations.
+- [MVP specification](./MVP.md)
+- [System architecture](./ARCHITECTURE.md)
+- [Backend API contract](./API.md)
+- [Scenario format](./SCENARIOS.md)
+- [Issued asset payment lifecycle](./LIFECYCLE_ISSUED_ASSET_PAYMENT.md)
+- [Clean-room Windows and Unix setup](./CLEAN_ROOM_SETUP.md)
+- [Testnet safety checklist](./TESTNET_SAFETY_CHECKLIST.md)
+- [Live Testnet smoke-run guide](./TESTNET_SMOKE_GUIDE.md)
+- [Privacy and retention](./PRIVACY_AND_RETENTION.md)
+- [Contributor backlog](./BACKLOG.md)
 
-> [!IMPORTANT]
-> Esure is an MVP built exclusively for Stellar Testnet. It must not be used for
-> Mainnet transactions or real-value assets.
+## Planned content
 
-## Live services
+- Product overview and quick start
+- Scenario authoring guide
+- Frontend and backend integration guides
+- API reference
+- Soroban contract reference
+- Architecture and security decisions
+- Maintainer and contributor guides
 
-| Service | URL |
-| --- | --- |
-| Web dashboard | [esure-testnet.vercel.app](https://esure-testnet.vercel.app) |
-| Backend health | [esure.onrender.com/health](https://esure.onrender.com/health) |
-| OpenAPI document | [esure.onrender.com/openapi.json](https://esure.onrender.com/openapi.json) |
+## Status
 
 The Render free service may sleep after inactivity, so its first response can
 take longer than subsequent requests.
