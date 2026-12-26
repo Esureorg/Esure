@@ -105,7 +105,7 @@ async function main(): Promise<number> {
     console.log(JSON.stringify(summary, null, 2));
   } else {
     console.log(`\nValidate bundled scenarios: ${dir}\n`);
-for (const r of summary.files) {
+    for (const r of results) {
       const icon = r.valid ? "✓" : "✗";
       console.log(`  ${icon} ${r.file}`);
       if (!r.valid && r.issues) {

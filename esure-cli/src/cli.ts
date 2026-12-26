@@ -524,62 +524,6 @@ function buildExecutionOptions(
   return execOptions;
 }
 
-function buildRunReport(
-  scenario: ValidatedScenario,
-  execution: LedgerExecution,
-): {
-  scenarioId: string;
-  scenarioVersion: number;
-  status: "passed" | "failed";
-  steps: LedgerExecution["steps"];
-  assertions: LedgerExecution["assertions"];
-  summary: {
-    stepsPassed: number;
-    stepsFailed: number;
-    assertionsPassed: number;
-    assertionsFailed: number;
-  };
-} {
-  const passed =
-    execution.steps.every((s) => s.status === "passed") &&
-    execution.assertions.every((a) => a.status === "passed");
-  const stepsPassed = execution.steps.filter((s) => s.status === "passed").length;
-  const assertionsPassed = execution.assertions.filter((a) => a.status === "passed").length;
-  return {
-    scenarioId: scenario.id,
-    scenarioVersion: scenario.version,
-    status: passed ? "passed" : "failed",
-    steps: execution.steps,
-    assertions: execution.assertions,
-    summary: {
-      stepsPassed,
-      stepsFailed: execution.steps.length - stepsPassed,
-      assertionsPassed,
-      assertionsFailed: execution.assertions.length - assertionsPassed,
-    },
-  };
-}
-
-function renderValidationSuccess(scenario: ValidatedScenario, options: CliOptions): void {
-  if (options.output === "json") {
-    console.log(JSON.stringify({
-      valid: true,
-      scenarioId: scenario.id,
-      version: scenario.version,
-      schemaVersion: scenario.schemaVersion,
-      contentHash: scenario.contentHash,
-    }, null, 2));
-  } else {
-    const m = markers(options.ascii ?? false);
-    console.log(`${m.pass} Scenario is valid`);
-    console.log(`  ID: ${scenario.id}`);
-    console.log(`  Version: ${scenario.version}`);
-    console.log(`  Name: ${scenario.name}`);
-    console.log(`  Schema: v${scenario.schemaVersion}`);
-    console.log(`  Hash: ${scenario.contentHash}`);
-  }
-}
-
 function renderValidationError(error: unknown, options: CliOptions): void {
   if (options.output === "json") {
     const errorObj: { message: string; issues?: string[] } = {
