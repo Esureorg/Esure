@@ -2,7 +2,7 @@ import { Account, Horizon, Transaction } from "@stellar/stellar-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createScenarioRegistry } from "../src/scenarios.js";
 import { prepareScenario } from "../src/scenario-loader.js";
-import { StellarTestnetGateway } from "../src/stellar-gateway.js";
+import { StellarTestnetGateway, canonicalDecimal } from "../src/stellar-gateway.js";
 import { InMemoryRunStore } from "../src/run-store.js";
 import { RunService } from "../src/run-service.js";
 
@@ -65,7 +65,7 @@ describe("unfunded destination fixture", () => {
     expect(payment.type).toBe("payment");
     if (payment.type !== "payment") throw new Error("Expected a payment operation");
     expect(payment.asset.isNative()).toBe(true);
-    expect(payment.amount).toBe("1.0000000");
+    expect(canonicalDecimal(payment.amount)).toBe("1");
     const fundingUrl = new URL(String(fetchFunding.mock.calls[0]![0]));
     expect(fundingUrl.searchParams.get("addr")).toBe(built.source);
     expect(payment.destination).not.toBe(built.source);

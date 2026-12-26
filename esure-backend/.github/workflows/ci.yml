@@ -8,15 +8,29 @@ on:
 permissions:
   contents: read
 
+# One run per workflow and ref. Superseded pull request runs are cancelled;
+# pushes to main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
+    name: Backend checks (Node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # package.json engines field declares ">=20". Exercise both the floor
+        # (Node 20) and the current LTS (Node 22) so regressions on either are
+        # caught early.
+        node-version: [20, 22]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci
       - run: npm run check

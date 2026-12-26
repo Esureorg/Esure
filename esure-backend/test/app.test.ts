@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildApp } from "../src/app.js";
-import { closeAfterDrain, type AppInstance } from "../src/app.js";
+import { buildApp, closeAfterDrain, type AppInstance } from "../src/app.js";
 import type { LedgerExecution, LedgerExecutionOptions, LedgerGateway, Scenario } from "../src/domain.js";
 import type { AppConfig } from "../src/config.js";
 import { SafeRunError } from "../src/errors.js";
 import { DatabaseUnavailableError } from "../src/database.js";
-import type { RunLifecycleLog } from "../src/run-service.js";
+import { RunService, type RunLifecycleLog } from "../src/run-service.js";
+import { InMemoryRunStore } from "../src/run-store.js";
+import { createScenarioRegistry } from "../src/scenarios.js";
 import { completeScenario } from "./fixtures.js";
 
 const config: AppConfig = {
@@ -18,6 +19,7 @@ const config: AppConfig = {
   stepTimeoutMs: 1_000,
   shutdownTimeoutMs: 30_000,
   maxConcurrentRuns: 2,
+  metricsEnabled: false,
   maxConcurrentFriendbotRequests: 5,
   maxStoredRuns: 100,
   runRetentionMs: 60_000,
@@ -48,12 +50,14 @@ function createApp(options: {
   config?: AppConfig;
   ledger?: LedgerGateway;
   clock?: () => number;
+  monotonicClock?: () => number;
   runLogger?: { info(fields: RunLifecycleLog): void };
 } = {}) {
   const app = buildApp({
     config: options.config ?? config,
     ledger: options.ledger ?? ledger,
     ...(options.clock ? { clock: options.clock } : {}),
+    ...(options.monotonicClock ? { monotonicClock: options.monotonicClock } : {}),
     ...(options.runLogger ? { runLogger: options.runLogger } : {}),
   });
   apps.push(app);
@@ -66,10 +70,52 @@ afterEach(async () => {
 });
 
 describe("Esure API", () => {
+  it("rejects malformed run IDs on status and report routes before store access", async () => {
+    const app = createApp();
+    const getRun = vi.spyOn(app.runs, "get");
+    const urls = [
+      "/api/v1/runs/not-a-uuid",
+      "/api/v1/runs/not-a-uuid/report",
+    ];
+
+    for (const url of urls) {
+      const response = await app.inject({ method: "GET", url });
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error).toMatchObject({
+        code: "INVALID_REQUEST",
+        message: "The request did not match the API schema.",
+      });
+    }
+
+    expect(getRun).not.toHaveBeenCalled();
+  });
+
   it("reports Testnet health", async () => {
     const response = await createApp().inject({ method: "GET", url: "/health" });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ status: "ok", network: "testnet" });
+  });
+
+  it("exposes fixed-window reset seconds and starts a new window at the exact boundary", async () => {
+    let now = 0;
+    const app = createApp({
+      config: { ...config, rateLimitMax: 1, rateLimitWindowMs: 1_000 },
+      monotonicClock: () => now,
+    });
+
+    const first = await app.inject({ method: "GET", url: "/ready" });
+    expect(first.statusCode).toBe(200);
+    expect(first.headers["x-ratelimit-reset"]).toBe("1");
+
+    const limited = await app.inject({ method: "GET", url: "/ready" });
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers["x-ratelimit-reset"]).toBe("1");
+
+    now = 1_000;
+    const nextWindow = await app.inject({ method: "GET", url: "/ready" });
+    expect(nextWindow.statusCode).toBe(200);
+    expect(nextWindow.headers["x-ratelimit-remaining"]).toBe("0");
+    expect(nextWindow.headers["x-ratelimit-reset"]).toBe("1");
   });
 
   it("disables process metrics unless explicitly enabled", async () => {
@@ -601,6 +647,10 @@ describe("Esure API", () => {
       ["/api/v1/scenarios/xlm-payment/versions?limit=0"],
       ["/api/v1/scenarios/xlm-payment/versions?limit=101"],
       ["/api/v1/scenarios/xlm-payment/versions?cursor=1.5"],
+      ["/api/v1/scenarios/xlm-payment/versions?cursor=0"],
+      ["/api/v1/scenarios/xlm-payment/versions?cursor=01"],
+      ["/api/v1/scenarios/xlm-payment/versions?cursor=2147483648"],
+      ["/api/v1/scenarios/xlm-payment/versions?cursor=9007199254740992"],
       ["/api/v1/scenarios/xlm-payment/versions?unknown=1"],
       ["/api/v1/scenarios/xlm-payment/versions/1.5"],
       ["/api/v1/scenarios/xlm-payment/versions/1e2"],
@@ -620,6 +670,8 @@ describe("Esure API", () => {
       for (const url of [
         "/api/v1/scenarios/xlm-payment/versions?limit=1",
         "/api/v1/scenarios/xlm-payment/versions?limit=100",
+        "/api/v1/scenarios/xlm-payment/versions?cursor=1",
+        "/api/v1/scenarios/xlm-payment/versions?cursor=2147483647",
         "/api/v1/scenarios/xlm-payment/versions/1",
         "/api/v1/scenarios/xlm-payment/versions/1/export?format=json",
       ]) {
@@ -665,21 +717,67 @@ describe("graceful shutdown", () => {
   expect(await runs.get(run.id)).toMatchObject({ status: "passed", completedAt: expect.any(String) });
   });
 
-  it("closes persistence when the bounded drain deadline expires and clears its timer", async () => {
+  it("aborts at the drain deadline, settles the report before close, and ignores late gateway callbacks", async () => {
     vi.useFakeTimers();
     try {
-      const pendingDrain = new Promise<void>(() => {});
-      const persistenceClose = vi.fn(async () => {});
+      let executionOptions: LedgerExecutionOptions | undefined;
+      let resolveExecution!: (execution: LedgerExecution) => void;
+      const gateway: LedgerGateway = {
+        execute: vi.fn((_scenario, options) => {
+          executionOptions = options;
+          return new Promise<LedgerExecution>((resolve) => { resolveExecution = resolve; });
+        }),
+      };
+      const store = new InMemoryRunStore();
+      const runs = new RunService(store, gateway, {
+        maxConcurrentRuns: 1,
+        runTimeoutMs: 10_000,
+        stepTimeoutMs: 1_000,
+      });
+      const scenario = createScenarioRegistry().find("xlm-payment")!;
+      const run = await runs.start(scenario);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(gateway.execute).toHaveBeenCalledOnce();
+
+      let statusAtClose: string | undefined;
       const app = {
-        runs: { drain: () => pendingDrain },
-        close: async () => { await persistenceClose(); },
+        runs,
+        close: async () => { statusAtClose = (await runs.get(run.id))?.status; },
       };
       const closing = closeAfterDrain(app, 100);
 
       await vi.advanceTimersByTimeAsync(100);
       await closing;
 
-      expect(persistenceClose).toHaveBeenCalledOnce();
+      expect(statusAtClose).toBe("failed");
+      expect(await runs.get(run.id)).toMatchObject({
+        status: "failed",
+        error: { code: "SERVER_SHUTDOWN" },
+      });
+      expect(runs.getMetrics().activeRuns).toBe(0);
+
+      executionOptions?.onStep?.({
+        id: "late-step",
+        type: "payment",
+        status: "passed",
+        message: "Late callback",
+      });
+      executionOptions?.onAssertion?.({
+        type: "accountExists",
+        status: "passed",
+        expected: true,
+        actual: true,
+        message: "Late callback",
+      });
+      resolveExecution({ steps: [], assertions: [] });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(await runs.get(run.id)).toMatchObject({
+        status: "failed",
+        error: { code: "SERVER_SHUTDOWN" },
+        steps: [],
+        assertions: [],
+      });
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -687,7 +785,7 @@ describe("graceful shutdown", () => {
   });
 });
 
-describe("idempotency store — capacity and expiry via injected clock", () => {
+describe("idempotency store ï¿½ capacity and expiry via injected clock", () => {
   it("rejects new keys once idempotencyMaxEntries is reached", async () => {
     const app = createApp({
       config: { ...config, idempotencyMaxEntries: 1, idempotencyRetentionMs: 86_400_000 },
@@ -729,10 +827,10 @@ describe("idempotency store — capacity and expiry via injected clock", () => {
     });
     expect(first.statusCode).toBe(202);
 
-    // Advance clock past the retention window so the entry expires.
-    now = 1_001;
+    // At the retention boundary the old entry expires and frees the slot.
+    now = 1_000;
 
-    // The same key should now be treated as a new entry — the slot is free.
+    // The same key should now be treated as a new entry and occupy the slot.
     const second = await app.inject({
       method: "POST",
       url: "/api/v1/runs",

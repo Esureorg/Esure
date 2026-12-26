@@ -1,0 +1,111 @@
+schemaVersion: 1
+id: path-payment-strict-send-stroop-boundary
+version: 1
+name: Strict-send destMin one-stroop boundary (accept and reject)
+description: >
+  Exercises the one-stroop boundary for strict-send path payments across a
+  1:1 XLM/USDC offer. Sending one stroop of XLM delivers exactly one stroop of
+  USDC: a destMin equal to the delivered amount succeeds, while a destMin one
+  stroop higher fails with tx_failed / op_under_dest_min and moves no further
+  issued balance. Accounts and assets are isolated Testnet-only generated
+  values.
+network: testnet
+accounts:
+  - id: sender
+    generate: true
+    fund: true
+  - id: market-maker
+    generate: true
+    fund: true
+  - id: recipient
+    generate: true
+    fund: true
+  - id: issuer
+    generate: true
+    fund: true
+assets:
+  - id: xlm
+    type: native
+  - id: usdc
+    type: issued
+    code: USDC
+    issuer: issuer
+steps:
+  # ── Trustlines ──────────────────────────────────────────────────────────────
+  - id: mm-trusts-usdc
+    type: changeTrust
+    account: market-maker
+    asset: usdc
+    limit: "1000"
+  - id: recipient-trusts-usdc
+    type: changeTrust
+    account: recipient
+    asset: usdc
+    limit: "1000"
+
+  # ── Seed the market maker with USDC ─────────────────────────────────────────
+  - id: issuer-funds-mm-usdc
+    type: payment
+    from: issuer
+    to: market-maker
+    asset: usdc
+    amount: "100"
+
+  # ── Place a 1:1 XLM/USDC sell offer ─────────────────────────────────────────
+  # market-maker sells USDC for XLM at price 1 (1 USDC costs 1 XLM).
+  # This creates a deterministic exchange rate: N stroops XLM → N stroops USDC.
+  - id: offer-usdc-for-xlm
+    type: manageSellOffer
+    account: market-maker
+    sellingAsset: usdc
+    buyingAsset: xlm
+    amount: "50"
+    price: "1"
+
+  # ── Step 1: destMin exactly equals the delivered amount ──────────────────────
+  # Send 1 stroop (0.0000001 XLM) → receives exactly 1 stroop (0.0000001 USDC).
+  # destMin: "0.0000001" matches the delivery exactly → should succeed.
+  - id: send-at-exact-min
+    type: pathPaymentStrictSend
+    from: sender
+    to: recipient
+    sendAsset: xlm
+    sendAmount: "0.0000001"
+    destAsset: usdc
+    destMin: "0.0000001"
+    path: []
+
+  # ── Step 2: destMin is one stroop above what will be delivered ───────────────
+  # Send the same 1 stroop (0.0000001 XLM) → still delivers 1 stroop of USDC.
+  # destMin: "0.0000002" is one stroop above the delivery → Stellar rejects
+  # with tx_failed / op_under_destmin.
+  - id: send-below-min
+    type: pathPaymentStrictSend
+    from: sender
+    to: recipient
+    sendAsset: xlm
+    sendAmount: "0.0000001"
+    destAsset: usdc
+    destMin: "0.0000002"
+    path: []
+
+assertions:
+  # Step 1 must succeed and be confirmed on-ledger.
+  - type: stepSucceeded
+    step: send-at-exact-min
+  - type: transactionConfirmed
+    step: send-at-exact-min
+
+  # Step 2 must fail with the exact Stellar error codes for destMin not met.
+  - type: stepFailedWith
+    step: send-below-min
+    transactionCode: tx_failed
+    operationCodes:
+      - op_under_dest_min
+
+  # Recipient's USDC balance after both steps: only the first payment landed.
+  # One stroop of USDC was delivered by send-at-exact-min.
+  - type: balanceEquals
+    account: recipient
+    asset: usdc
+    amount: "0.0000001"

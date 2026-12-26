@@ -2,8 +2,9 @@
 
 Status: **design only; runtime support is gated**. This document defines which
 Soroban simulation resource values a future harness may put in a run report,
-in what units, with what size limits, and how missing data is reported. It does
-not change the current report schema.
+in what units, with what concrete maximum ceilings, and what the full
+exceeded-budget result shape looks like. It does not change the current report
+schema.
 
 ## Gate
 
@@ -27,7 +28,7 @@ Only the metrics below may appear. Each is a non-negative integer encoded as a
 decimal string, matching how v1 already encodes `feeCharged`
 (`^(0|[1-9][0-9]*)$`), so that 64-bit values survive JSON round trips.
 
-| Field | Unit | Source | Bound (string length) |
+| Field | Unit | Source | String length bound |
 | --- | --- | --- | --- |
 | `cpuInstructions` | instructions | Simulation cost / transaction resources | 20 |
 | `memoryBytes` | bytes | Simulation cost, when the RPC provides it | 20 |
@@ -48,7 +49,39 @@ Each metric may carry the configured ceiling it was checked against, as
 `{ "value": "<n>", "limit": "<n>" }`. Ceilings come from harness configuration
 and artifact metadata, never from scenario input.
 
-### Excluded data
+## Concrete budget ceilings
+
+These are the **proposed maximum values** the harness enforces. They are
+deliberately conservative relative to Stellar protocol maximums so that fixture
+invocations remain fast, predictable, and cheap on Testnet. The harness rejects
+any simulation result that exceeds a ceiling before submitting the transaction.
+
+| Field | Proposed ceiling | Rationale |
+| --- | --- | --- |
+| `cpuInstructions` | `10_000_000` (10 M) | The Stellar protocol permits up to ~100 M per transaction. 10 M is enough for well-written token and conditional-payment logic while blocking runaway loops. |
+| `memoryBytes` | `4_000_000` (4 MB) | Protocol maximum is ~40 MB. 4 MB accommodates typical Soroban contract footprints without enabling large in-memory data structures. |
+| `diskReadBytes` | `20_000` (20 KB) | Covers reading a few ledger entries; prevents unbounded ledger I/O. |
+| `writeBytes` | `10_000` (10 KB) | Enough for creating or updating a bounded set of contract storage entries. |
+| `readOnlyEntries` | `10` | At most 10 read-only ledger keys; covers WASM hash, contract instance, and a small number of data entries. |
+| `readWriteEntries` | `5` | At most 5 writable keys; a conditional-payment contract needs at most 2 (instance + one data entry). |
+| `transactionSizeBytes` | `20_000` (20 KB) | Keeps the transaction envelope small; a full Soroban transaction including WASM upload may approach the protocol limit but fixture invocations must not. |
+| `minResourceFee` | `1_000_000` stroops (0.1 XLM) | Prevents unexpectedly expensive operations; Testnet friendbot funds accounts with 10 000 XLM so this is not a usability constraint. |
+| `eventCount` | `5` | Five events per invocation is more than the conditional-payment fixture emits (at most 1) while still bounding report size. |
+| `eventBytes` | `2_048` (2 KB) | Each event must fit in a compact, loggable structure; unbounded event data would bloat reports. |
+
+Ceilings are recorded in the published artifact metadata alongside the version
+and digest. A scenario may not override these values. A future harness
+configuration may tighten but not loosen them without a new artifact version.
+
+### Maximum instructions ceiling for the conditional-payment fixture
+
+The conditional-payment fixture's per-function CPU ceiling is published in its
+artifact metadata. As a cross-check, unit tests measure the simulated
+instruction count for each function in the in-process Soroban test environment
+and must pass with at least a 2× headroom below the ceiling (see
+[TEST_STRATEGY.md](./TEST_STRATEGY.md#rust-unit-tests-in-esure-contracts)).
+
+## Excluded data
 
 The following must not appear in reports, even in sanitized form:
 
@@ -96,11 +129,98 @@ A metric over its ceiling fails the step with code `resource_limit_exceeded`
 before submission. The report keeps the evidence so the developer can see by
 how much the limit was exceeded.
 
+## Exceeded-budget result shape
+
+When one or more metrics exceed their ceiling, the step fails immediately
+without submitting the transaction. The full result shape is:
+
+```json
+{
+  "id": "<step-id>",
+  "type": "invokeContract",
+  "status": "failed",
+  "message": "<metric> simulated value <actual> exceeded configured limit <limit>; transaction was not submitted.",
+  "resources": {
+    "simulation": {
+      "status": "complete",
+      "<over-budget-metric>": { "value": "<actual>", "limit": "<ceiling>" },
+      "<within-budget-metric>": { "value": "<actual>", "limit": "<ceiling>" }
+    }
+  },
+  "error": {
+    "code": "resource_limit_exceeded",
+    "category": "validation",
+    "retryable": false,
+    "exceededFields": ["<over-budget-metric>"]
+  }
+}
+```
+
+Rules for the exceeded-budget shape:
+
+- `message` names the first exceeded metric and its values. It must not exceed
+  512 characters and must not include raw XDR, RPC text, or provider details.
+- `error.code` is always `resource_limit_exceeded`.
+- `error.category` is `validation` because the scenario or artifact is
+  responsible for staying within the published budget.
+- `error.retryable` is `false`. The same invocation will produce the same
+  result; the artifact or scenario must be revised.
+- `error.exceededFields` lists every field that exceeded its ceiling, in the
+  order they appear in the allowed-metrics table. It is a bounded array
+  (at most 10 elements, one per allowed metric).
+- All simulation evidence is kept in `resources.simulation` even when over
+  budget, so the developer can read how much headroom was used.
+- If multiple metrics exceed their ceilings, the step reports all of them in
+  `exceededFields`. The `message` names only the first exceeded metric for
+  brevity.
+- The submitted-transaction evidence object is omitted entirely because no
+  transaction was submitted.
+
+### Additional safe result shapes
+
+#### `unavailable` — simulation returned no resource data
+
+```json
+{
+  "id": "<step-id>",
+  "type": "invokeContract",
+  "status": "failed",
+  "message": "Simulation did not return resource data; transaction was not submitted.",
+  "resources": {
+    "simulation": { "status": "unavailable" }
+  },
+  "error": {
+    "code": "simulation_unavailable",
+    "category": "network",
+    "retryable": true
+  }
+}
+```
+
+#### `partial` — some metrics missing but within budget
+
+```json
+{
+  "id": "<step-id>",
+  "type": "invokeContract",
+  "status": "passed",
+  "message": "Invocation succeeded. Some resource metrics were not reported by the RPC.",
+  "resources": {
+    "simulation": {
+      "status": "partial",
+      "missing": ["memoryBytes"],
+      "cpuInstructions": { "value": "1843210", "limit": "10000000" },
+      "minResourceFee": { "value": "61234", "limit": "1000000" }
+    }
+  }
+}
+```
+
 ## Sanitized examples
 
 All values are illustrative. They are not measurements of a real artifact.
 
-### Success
+### Success — all metrics within budget
 
 ```json
 {
@@ -126,57 +246,53 @@ All values are illustrative. They are not measurements of a real artifact.
 }
 ```
 
-### Partial data
-
-```json
-{
-  "simulation": {
-    "status": "partial",
-    "missing": ["memoryBytes"],
-    "cpuInstructions": { "value": "1843210", "limit": "10000000" },
-    "minResourceFee": { "value": "61234", "limit": "1000000" }
-  }
-}
-```
-
-### Failure: over budget
+### Failure — CPU instructions over budget
 
 ```json
 {
   "id": "create",
   "type": "invokeContract",
   "status": "failed",
-  "message": "Simulated CPU instructions exceeded the configured limit; transaction was not submitted.",
+  "message": "cpuInstructions simulated value 12500000 exceeded configured limit 10000000; transaction was not submitted.",
   "resources": {
     "simulation": {
       "status": "complete",
       "cpuInstructions": { "value": "12500000", "limit": "10000000" },
+      "memoryBytes": { "value": "380000", "limit": "4000000" },
       "minResourceFee": { "value": "402118", "limit": "1000000" }
     }
   },
   "error": {
     "code": "resource_limit_exceeded",
     "category": "validation",
-    "retryable": false
+    "retryable": false,
+    "exceededFields": ["cpuInstructions"]
   }
 }
 ```
 
-### Failure: resource data unavailable
+### Failure — multiple metrics over budget
 
 ```json
 {
   "id": "create",
   "type": "invokeContract",
   "status": "failed",
-  "message": "Simulation did not return resource data; transaction was not submitted.",
+  "message": "cpuInstructions simulated value 12500000 exceeded configured limit 10000000; transaction was not submitted.",
   "resources": {
-    "simulation": { "status": "unavailable" }
+    "simulation": {
+      "status": "complete",
+      "cpuInstructions": { "value": "12500000", "limit": "10000000" },
+      "memoryBytes": { "value": "5100000", "limit": "4000000" },
+      "writeBytes": { "value": "11200", "limit": "10000" },
+      "minResourceFee": { "value": "950000", "limit": "1000000" }
+    }
   },
   "error": {
-    "code": "simulation_unavailable",
-    "category": "network",
-    "retryable": true
+    "code": "resource_limit_exceeded",
+    "category": "validation",
+    "retryable": false,
+    "exceededFields": ["cpuInstructions", "memoryBytes", "writeBytes"]
   }
 }
 ```
@@ -190,3 +306,5 @@ nesting and error placement are decided by the v2 report schema.
   [FIRST_FIXTURE_DECISION.md](./FIRST_FIXTURE_DECISION.md).
 - Ceilings recorded with the artifact are checked by the local integration
   tier in [TEST_STRATEGY.md](./TEST_STRATEGY.md).
+- Authorization-related resource use is bounded alongside functional resource
+  use; see [CONTRACT_AUTHORIZATION.md](./CONTRACT_AUTHORIZATION.md).

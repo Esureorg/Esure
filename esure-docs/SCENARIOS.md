@@ -6,31 +6,45 @@ no executable code or credentials and are validated before Testnet access.
 
 ## Bundled Scenarios
 
-ESURE includes 23 bundled scenarios for Testnet integration testing:
+ESURE includes 35 bundled scenarios for Testnet integration testing:
 
 | Scenario ID | Purpose | Expected Result |
 | --- | --- | --- |
-| `xlm-payment` | Fund two accounts, transfer 5 XLM, verify balance change | Pass |
-| `issued-asset-payment` | Create TESTUSD trustline, issue 100 TESTUSD, verify balance | Pass |
+| `account-missing` | Expect an unfunded, generated account to stay absent from the ledger | Pass |
+| `authorized-trustline-clawback` | Enable issuer authorization/clawback flags, reject unauthorized payments, authorize, claw back, and revoke | Controlled `op_not_authorized` and `op_src_not_authorized` failures; holder ends at exactly 6 CLAW |
+| `basic-payment-with-checks` | Send XLM and verify both accounts exist | Pass |
+| `insufficient-xlm-balance` | Attempt to send more XLM than available in account | Controlled `op_underfunded` failure |
 | `issued-asset-holder-transfer` | Issue 100 TESTUSD to a sender, who transfers 40 to a second holder | Pass |
 | `issued-asset-partial-redemption-transfer` | Redeem 30 of 100 TESTUSD, then transfer 20 of the remainder to another holder | Pass; holder balances are 50 and 20 |
-| `missing-trustline` | Attempt issued-asset payment without recipient trustline | Controlled `op_no_trust` failure |
-| `sender-missing-trustline` | Attempt issued-asset payment from a funded, non-issuer sender without a trustline | Controlled `op_src_no_trust` failure |
-| `insufficient-xlm-balance` | Attempt to send more XLM than available in account | Controlled `op_underfunded` failure |
-| `unfunded-destination` | Fund only the sender and pay a generated destination absent from the ledger | Controlled `tx_failed/op_no_destination` failure |
-| `payment-with-memo` | Send XLM with a text memo and verify it on the confirmed transaction | Pass |
-| `multi-operation-transaction` | Execute trustline + payment atomically in single tx | Pass |
-| `trustline-limit-exceeded` | Attempt payment exceeding trustline limit | Controlled `op_line_full` failure |
-| `trustline-limit-exact` | Pay exactly the fractional trustline limit and verify the final balance | Pass |
-| `trustline-balance-reduction` | Attempt to lower an issued-asset trustline below its current balance | Controlled `op_invalid_limit` failure; balance unchanged |
-| `trustline-already-exists` | Multiple payments using existing trustline | Pass |
-| `basic-payment-with-checks` | Send XLM and verify both accounts exist | Pass |
-| `minimum-xlm-payment` | Send minimum viable XLM (1 stroop) | Pass |
+| `issued-asset-payment` | Create TESTUSD trustline, issue 100 TESTUSD, verify balance | Pass |
 | `minimum-issued-asset-payment` | Transfer the smallest issued-asset unit between holders | Pass; sender and recipient balances are exact |
+| `minimum-xlm-payment` | Send minimum viable XLM (1 stroop) | Pass |
+| `missing-trustline` | Attempt issued-asset payment without recipient trustline | Controlled `op_no_trust` failure |
+| `multi-operation-transaction` | Execute trustline + payment atomically in single tx | Pass |
+| `offer-replacement` | Place a resting sell offer, then update it by reusing the same account and offer ID | Pass; exactly one resting offer reports the replacement amount and price |
+| `offer-self-crossing` | Cross a market-maker offer from another account, then attempt to cross the account's own offer | Pass for the cross trade; controlled `tx_failed/op_too_few_offers` self-cross failure with exact balances |
 | `path-payment` | Create EUR/XLM and USDC/EUR offers and send XLM through EUR to deliver USDC | Pass on Testnet |
-| `strict-send-below-dest-min` | Strict-send XLM through isolated EUR liquidity with a `destMin` the offers cannot meet | Controlled `op_under_dest_min` failure; issued balances unchanged |
-| `path-payment-no-liquidity` | Path payment between freshly generated issued assets with no offers | Controlled no-liquidity failure; recipient balance unchanged; scenario continues |
-| `path-payment-trustline-limit-exceeded` | Path conversion delivering more than the destination trustline limit | Controlled `op_line_full` failure; destination balance unchanged |
+| `path-payment-direct` | Convert XLM to USDC across one direct offer with an empty intermediate path | Pass; recipient receives exactly 5 USDC and the sender spends exactly 5 XLM plus the fee |
+| `path-payment-missing-trustline` | Path payment whose destination lacks the issued-asset trustline | Controlled `tx_failed/op_no_trust` failure; recipient balance unchanged |
+| `path-payment-multi-hop` | Strict-send XLM through EUR and GBP to deliver USDC across three chained offers | Pass; recipient USDC increases by exactly 3 |
+| `path-payment-no-liquidity` | Path payment whose intermediate asset has an unfunded issuer and no offers | Controlled `tx_failed/op_no_issuer` failure; recipient balance unchanged |
+| `path-payment-sendmax-exceeded` | Valid route with a deliberately low strict-receive sendMax | Controlled `tx_failed/op_too_few_offers` failure; recipient and market-maker balances unchanged |
+| `path-payment-strict-send-below-dest-min` | Strict-send a fixed XLM amount whose route output is below destMin | Controlled `tx_failed/op_under_dest_min` failure; recipient and market-maker balances unchanged |
+| `path-payment-strict-send-stroop-boundary` | Strict-send across a 1:1 offer where destMin equals, then exceeds, the one-stroop delivery | Exact-min send passes; one-stroop-higher destMin fails `op_under_dest_min` |
+| `path-payment-trustline-limit-exceeded` | Path conversion delivering more than the destination trustline limit | Controlled `tx_failed/op_line_full` failure; destination balance unchanged |
+| `payment-with-memo` | Send XLM with a text memo and verify it on the confirmed transaction | Pass |
+| `recovery-after-expected-failure` | Continue with later steps after an expected missing-trustline failure | Pass after the expected `op_no_trust` failure |
+| `same-code-different-issuers` | Show asset identity is issuer-specific for identical codes | Pass; holder balances stay separate |
+| `sender-missing-trustline` | Attempt issued-asset payment from a funded, non-issuer sender without a trustline | Controlled `tx_src_no_trust` failure |
+| `text-memo-28-byte-boundary` | Send XLM with a text memo at the exact 28-byte UTF-8 boundary and verify it on the confirmed transaction | Pass |
+| `trustline-already-exists` | Multiple payments using existing trustline | Pass |
+| `trustline-balance-reduction` | Attempt to lower an issued-asset trustline below its current balance | Controlled `op_invalid_limit` failure; balance unchanged |
+| `trustline-limit-exact` | Pay exactly the fractional trustline limit and verify the final balance | Pass |
+| `trustline-limit-exceeded` | Attempt payment exceeding trustline limit | Controlled `op_line_full` failure |
+| `trustline-removal` | Remove a zero-balance trustline with an explicit zero limit | Pass; trustline is absent afterwards |
+| `trustlines-without-selling-balance` | Place offers without needing issued-asset selling balances first | Pass |
+| `unfunded-destination` | Fund only the sender and pay a generated destination absent from the ledger | Controlled `tx_failed/op_no_destination` failure |
+| `xlm-payment` | Fund two accounts, transfer 5 XLM, verify balance change | Pass |
 
 These scenarios demonstrate XLM transfers, issued assets, trustline management,
 expected failure handling, and multi-step transaction flows that Stellar developers
@@ -87,6 +101,93 @@ unchanged. This is distinct from a `sendMax` failure: a strict-receive
 requested amount (for example `op_too_few_offers` or `op_underfunded`), whereas
 `op_line_full` is about the destination's trustline capacity, not the sender's
 maximum spend.
+
+`path-payment-direct` routes a strict-receive conversion across a single
+orderbook offer with an empty intermediate `path` array: the sender sends at
+most 10 XLM, the market-maker sells USDC for XLM at price 1, and the recipient
+ends with exactly 5 USDC. An empty path is valid Schema v1 input; it means the
+send and destination assets must share one direct offer instead of a hop chain.
+
+The fixture also checks both sides of the conversion in stroops, with no
+floating-point math:
+
+- **Destination receipt.** `balanceChangedBy` asserts that the recipient's USDC
+  line moved by exactly `+5`. For a strict-receive payment that is
+  `destAmount`, which Stellar delivers exactly or not at all.
+- **Source spend.** `feeAwareNativeBalanceDelta` asserts that the sender's XLM
+  moved by exactly `amount - fee_charged`. Here `amount` is `-5`, the XLM that
+  the single price-1 offer consumed, and `fee_charged` is the fee from the
+  `pay-usdc-direct` result, recorded on that step. `sendMax` (10 XLM) is only a
+  cap; it is never the expected spend.
+
+The sender signs nothing except the path payment, so its whole native delta
+belongs to that one step. A sender that is charged one stroop more, or a run
+that ignores the fee, fails the assertion.
+
+`path-payment-sendmax-exceeded` keeps the same bounded route that
+`path-payment` uses successfully, then lowers the strict-receive `sendMax` to
+1 XLM while asking for 5 USDC. Because no combination of the scenario's offers
+can source 5 USDC for 1 XLM, Stellar rejects the operation with
+`tx_failed` / `op_too_few_offers`, and the fixture asserts that exact code
+plus unchanged recipient and market-maker balances, demonstrating atomic
+rejection when the spend cap is below the required source amount.
+
+`path-payment-strict-send-below-dest-min` fixes `sendAmount` at 1 XLM and
+demands at least 5 USDC (`destMin`). Its isolated offers can deliver only a
+fraction of that output, so the operation fails with `tx_failed` /
+`op_under_dest_min`. No issued balances move: recipient USDC stays at 0 and
+the market-maker keeps exactly 100 EUR and 100 USDC, showing that a
+minimum-receive violation rejects the whole operation rather than delivering a
+partial amount.
+
+`path-payment-multi-hop` chains three market-making sell offers across two
+market-maker accounts (EUR for XLM, GBP for EUR, USDC for GBP) and sends a
+fixed 3 XLM strict-send through the two-element path `[eur, gbp]`. At the
+scenario's own 1:1 rates the recipient receives exactly 3 test-issued USDC,
+and the fixture asserts that balance delta plus the confirmed transaction.
+
+`path-payment-strict-send-stroop-boundary` uses a single 1:1 offer at the
+smallest representable amount. Sending exactly one stroop of XLM delivers one
+stroop of USDC, so a `destMin` equal to that delivery succeeds while a
+`destMin` one stroop higher is rejected with `tx_failed` / `op_under_dest_min`;
+only the successful delivery changes the recipient's issued balance.
+
+`offer-self-crossing` first crosses a market-maker's EUR-for-XLM sell offer
+from a different sender account, then submits a path payment sourced from the
+offer owner itself. Stellar never lets an account trade against its own offers,
+so the second submission fails with `tx_failed` / `op_too_few_offers` even
+though matching liquidity exists. The fixture asserts the failure code, the
+successful cross trade (market-maker EUR drops from 100 to exactly 45 and gains
+5 XLM, recipient holds exactly 5 EUR), and that the run continues past the
+expected failure.
+
+`offer-replacement` exercises Stellar's offer-update semantics on one account.
+The maker first places a single EUR-for-XLM sell offer (100 EUR at price 1);
+the second `manageSellOffer` step names the first step through
+`replaceOfferStep`, so the runner submits the update against the same account
+and the same resting offer ID instead of letting Stellar create a second
+offer. Stellar replaces the offer in place: the resting offer now sells 40 EUR
+at price 2.5, the maker keeps exactly 60 EUR spendable (100 issued minus the
+40 locked in the offer), and `offerCountEquals` proves the account still holds
+exactly one resting offer for that asset pair. The issued asset comes from the
+scenario's generated Testnet issuer; no external order book or real-value
+asset participates.
+
+`authorized-trustline-clawback` exercises bounded issuer controls. A
+generated issuer sets the account-level `AUTH_REQUIRED` and
+`AUTH_CLAWBACK_ENABLED` flags via `setIssuerFlags`, holders create trustlines
+that start unauthorized, and the fixture asserts the resulting Testnet state
+directly: an issuer payment to an unauthorized holder fails with
+`tx_failed` / `op_not_authorized`, authorizing the holder via
+`setTrustlineAuthorization` lets a 10 CLAW issuance succeed, `clawback` returns
+4 CLAW to the issuer (holder left at exactly 6), and revoking authorization
+makes the holder's outgoing payment fail with `tx_failed` /
+`op_src_not_authorized`. The `trustlineAuthorized` assertion reads the
+authorization state Horizon reports for each trustline, so both the rejection
+and the final revoked state are verified as ledger state, not just as step
+results. All operations run against generated Testnet-only accounts and
+test-issued assets; no revocable-authorization or clawback capability is ever
+asserted against external issuers.
 
 `issued-asset-partial-redemption-transfer` issues 100 TESTUSD to the sender,
 returns 30 to the issuer for redemption, then transfers 20 of the sender's
@@ -146,11 +247,302 @@ assertions:
 - `payment`: `id`, `from`, `to`, `asset`, positive decimal `amount`, and optional
   `memo` text. The memo is attached to the transaction containing this payment.
 - `manageSellOffer`: `id`, `account`, `sellingAsset`, `buyingAsset`, positive
-  `amount`, and positive `price`.
+  `amount`, and positive `price`. Optional `replaceOfferStep` names an earlier
+  `manageSellOffer` step on the same account with the same selling and buying
+  assets; the runner reuses that step's resting offer ID so Stellar replaces
+  the offer's amount and price instead of creating a duplicate resting offer.
 - `pathPaymentStrictReceive`: `id`, `from`, `to`, `sendAsset`, `sendMax`,
   `destAsset`, `destAmount`, and up to five intermediate `path` asset IDs.
 - `pathPaymentStrictSend`: `id`, `from`, `to`, `sendAsset`, `sendAmount`,
   `destAsset`, `destMin`, and up to five intermediate `path` asset IDs.
+- `setIssuerFlags`: `id`, `account`, and at least one of `authRequired` or
+  `clawbackEnabled` (booleans). The account must be the issuer of at least one
+  declared asset; the flags map to Stellar `AUTH_REQUIRED` and
+  `AUTH_CLAWBACK_ENABLED` account flags and are set or cleared exactly as
+  declared.
+- `setTrustlineAuthorization`: `id`, `account`, `holder`, `asset`, and
+  `authorized` (boolean). The account must be the referenced asset's issuer;
+  the operation is Stellar `setTrustlineFlags` with only the `authorized`
+  trustline flag changed.
+- `clawback`: `id`, `account`, `from`, `asset`, and positive decimal `amount`.
+  The account must be the referenced asset's issuer, and the issuer must have
+  enabled clawback through `setIssuerFlags` beforehand.
+
+## Operation-by-operation cookbook
+
+Each example below is a complete, bounded scenario definition that can be saved
+as YAML and passed to `esure validate <file>`. IDs in `steps` are stable
+references used by assertions and dependent operations such as
+`replaceOfferStep` and `beginStep`; references must resolve to the right type,
+and an offer replacement must refer to an earlier step. Accounts and assets
+must be declared before use. Examples only target generated Testnet accounts
+and test-issued assets.
+
+The schema allows at most 10 accounts, 10 assets, 20 steps, 20 assertions, and
+16 KiB per definition. Amounts are decimal strings with at most seven fractional
+digits and must fit Stellar's signed 64-bit stroop range. For intentional
+ledger failures, assert the precise `transactionCode` and ordered
+`operationCodes` with `stepFailedWith`; a matching expected failure passes,
+while a mismatch fails the scenario.
+
+### `changeTrust`
+
+<!-- scenario-example: changeTrust -->
+```yaml
+schemaVersion: 1
+id: cookbook-change-trust
+version: 1
+name: Create a trustline
+description: Let a holder receive a test-issued asset.
+network: testnet
+accounts:
+  - { id: issuer, generate: true, fund: true }
+  - { id: holder, generate: true, fund: true }
+assets:
+  - { id: xlm, type: native }
+  - { id: usd, type: issued, code: TESTUSD, issuer: issuer }
+steps:
+  - { id: trust-usd, type: changeTrust, account: holder, asset: usd }
+assertions:
+  - { type: trustlineExists, account: holder, asset: usd }
+```
+
+### `payment`
+
+<!-- scenario-example: payment -->
+```yaml
+schemaVersion: 1
+id: cookbook-payment
+version: 1
+name: Send a payment
+description: Transfer native XLM between generated accounts.
+network: testnet
+accounts:
+  - { id: sender, generate: true, fund: true }
+  - { id: recipient, generate: true, fund: true }
+assets:
+  - { id: xlm, type: native }
+steps:
+  - { id: send-xlm, type: payment, from: sender, to: recipient, asset: xlm, amount: "1" }
+assertions:
+  - { type: balanceEquals, account: recipient, asset: xlm, amount: "1" }
+```
+
+### `manageSellOffer`
+
+The assertion references the offer step ID, so replacement and verification
+continue to target the same resting offer even when its amount or price changes.
+
+<!-- scenario-example: manageSellOffer -->
+```yaml
+schemaVersion: 1
+id: cookbook-sell-offer
+version: 1
+name: Place a sell offer
+description: Issue test USD and offer it for XLM.
+network: testnet
+accounts:
+  - { id: issuer, generate: true, fund: true }
+  - { id: maker, generate: true, fund: true }
+assets:
+  - { id: xlm, type: native }
+  - { id: usd, type: issued, code: TESTUSD, issuer: issuer }
+steps:
+  - { id: trust-usd, type: changeTrust, account: maker, asset: usd }
+  - { id: issue-usd, type: payment, from: issuer, to: maker, asset: usd, amount: "5" }
+  - { id: sell-usd, type: manageSellOffer, account: maker, sellingAsset: usd, buyingAsset: xlm, amount: "5", price: "2" }
+assertions:
+  - { type: offerMatches, step: sell-usd, amount: "5", price: "2" }
+```
+
+### `pathPaymentStrictReceive`
+
+`destAmount` is fixed; `sendMax` bounds what the sender may spend. An empty
+`path` uses a direct market.
+
+<!-- scenario-example: pathPaymentStrictReceive -->
+```yaml
+schemaVersion: 1
+id: cookbook-strict-receive
+version: 1
+name: Receive an exact amount
+description: Convert XLM directly into a test-issued asset.
+network: testnet
+accounts:
+  - { id: issuer, generate: true, fund: true }
+  - { id: sender, generate: true, fund: true }
+  - { id: recipient, generate: true, fund: true }
+assets:
+  - { id: xlm, type: native }
+  - { id: usd, type: issued, code: TESTUSD, issuer: issuer }
+steps:
+  - { id: trust-usd, type: changeTrust, account: recipient, asset: usd }
+  - { id: market, type: manageSellOffer, account: issuer, sellingAsset: usd, buyingAsset: xlm, amount: "5", price: "2" }
+  - { id: receive-usd, type: pathPaymentStrictReceive, from: sender, to: recipient, sendAsset: xlm, sendMax: "3", destAsset: usd, destAmount: "1", path: [] }
+assertions:
+  - { type: stepSucceeded, step: receive-usd }
+```
+
+### `pathPaymentStrictSend`
+
+`sendAmount` is fixed; `destMin` is the minimum acceptable delivery. Intermediate
+asset IDs belong in `path` in conversion order, with no more than five entries.
+
+<!-- scenario-example: pathPaymentStrictSend -->
+```yaml
+schemaVersion: 1
+id: cookbook-strict-send
+version: 1
+name: Send a fixed amount
+description: Convert a fixed XLM amount directly into a test-issued asset.
+network: testnet
+accounts:
+  - { id: issuer, generate: true, fund: true }
+  - { id: sender, generate: true, fund: true }
+  - { id: recipient, generate: true, fund: true }
+assets:
+  - { id: xlm, type: native }
+  - { id: usd, type: issued, code: TESTUSD, issuer: issuer }
+steps:
+  - { id: trust-usd, type: changeTrust, account: recipient, asset: usd }
+  - { id: market, type: manageSellOffer, account: issuer, sellingAsset: usd, buyingAsset: xlm, amount: "5", price: "2" }
+  - { id: send-xlm, type: pathPaymentStrictSend, from: sender, to: recipient, sendAsset: xlm, sendAmount: "2", destAsset: usd, destMin: "1", path: [] }
+assertions:
+  - { type: stepSucceeded, step: send-xlm }
+```
+
+### `setIssuerFlags`
+
+At least one flag is required. The account must issue a declared asset.
+
+<!-- scenario-example: setIssuerFlags -->
+```yaml
+schemaVersion: 1
+id: cookbook-issuer-flags
+version: 1
+name: Require trustline authorization
+description: Enable authorization for a test-issued asset.
+network: testnet
+accounts:
+  - { id: issuer, generate: true, fund: true }
+assets:
+  - { id: xlm, type: native }
+  - { id: usd, type: issued, code: TESTUSD, issuer: issuer }
+steps:
+  - { id: require-auth, type: setIssuerFlags, account: issuer, authRequired: true }
+assertions:
+  - { type: accountExists, account: issuer }
+```
+
+### `setTrustlineAuthorization`
+
+The `account` is the asset issuer; `holder` identifies the trustline owner.
+
+<!-- scenario-example: setTrustlineAuthorization -->
+```yaml
+schemaVersion: 1
+id: cookbook-trustline-authorization
+version: 1
+name: Authorize a trustline
+description: Create and authorize a holder trustline.
+network: testnet
+accounts:
+  - { id: issuer, generate: true, fund: true }
+  - { id: holder, generate: true, fund: true }
+assets:
+  - { id: xlm, type: native }
+  - { id: usd, type: issued, code: TESTUSD, issuer: issuer }
+steps:
+  - { id: require-auth, type: setIssuerFlags, account: issuer, authRequired: true }
+  - { id: trust-usd, type: changeTrust, account: holder, asset: usd }
+  - { id: authorize-holder, type: setTrustlineAuthorization, account: issuer, holder: holder, asset: usd, authorized: true }
+assertions:
+  - { type: trustlineAuthorized, account: holder, asset: usd, authorized: true }
+```
+
+### `clawback`
+
+Clawback requires issuer clawback support to be enabled and the holder to have
+the issued asset.
+
+<!-- scenario-example: clawback -->
+```yaml
+schemaVersion: 1
+id: cookbook-clawback
+version: 1
+name: Reclaim issued units
+description: Enable clawback, issue units, then reclaim part of the balance.
+network: testnet
+accounts:
+  - { id: issuer, generate: true, fund: true }
+  - { id: holder, generate: true, fund: true }
+assets:
+  - { id: xlm, type: native }
+  - { id: usd, type: issued, code: TESTUSD, issuer: issuer }
+steps:
+  - { id: enable-clawback, type: setIssuerFlags, account: issuer, clawbackEnabled: true }
+  - { id: trust-usd, type: changeTrust, account: holder, asset: usd }
+  - { id: issue-usd, type: payment, from: issuer, to: holder, asset: usd, amount: "5" }
+  - { id: reclaim-usd, type: clawback, account: issuer, from: holder, asset: usd, amount: "2" }
+assertions:
+  - { type: balanceEquals, account: holder, asset: usd, amount: "3" }
+```
+
+### `beginSponsoring`
+
+Sponsorship is paired with an `endSponsoring` step that references the
+`beginSponsoring` step ID and names the same sponsored account.
+
+<!-- scenario-example: beginSponsoring -->
+```yaml
+schemaVersion: 1
+id: cookbook-begin-sponsoring
+version: 1
+name: Sponsor a trustline
+description: Sponsor a generated holder's trustline reserve.
+network: testnet
+accounts:
+  - { id: sponsor, generate: true, fund: true }
+  - { id: holder, generate: true, fund: true }
+  - { id: issuer, generate: true, fund: true }
+assets:
+  - { id: xlm, type: native }
+  - { id: usd, type: issued, code: TESTUSD, issuer: issuer }
+steps:
+  - { id: begin-sponsorship, type: beginSponsoring, sponsor: sponsor, sponsored: holder }
+  - { id: trust-usd, type: changeTrust, account: holder, asset: usd }
+  - { id: end-sponsorship, type: endSponsoring, sponsored: holder, beginStep: begin-sponsorship }
+assertions:
+  - { type: trustlineExists, account: holder, asset: usd }
+```
+
+### `endSponsoring`
+
+The reference must identify an earlier `beginSponsoring` step, and its sponsored
+account must match.
+
+<!-- scenario-example: endSponsoring -->
+```yaml
+schemaVersion: 1
+id: cookbook-end-sponsoring
+version: 1
+name: Finish reserve sponsorship
+description: End a sponsorship after the sponsored trustline is created.
+network: testnet
+accounts:
+  - { id: sponsor, generate: true, fund: true }
+  - { id: holder, generate: true, fund: true }
+  - { id: issuer, generate: true, fund: true }
+assets:
+  - { id: xlm, type: native }
+  - { id: usd, type: issued, code: TESTUSD, issuer: issuer }
+steps:
+  - { id: begin-sponsorship, type: beginSponsoring, sponsor: sponsor, sponsored: holder }
+  - { id: trust-usd, type: changeTrust, account: holder, asset: usd }
+  - { id: finish-sponsorship, type: endSponsoring, sponsored: holder, beginStep: begin-sponsorship }
+assertions:
+  - { type: trustlineExists, account: holder, asset: usd }
+```
 
 Amounts are strings with at most seven fractional digits and must fit Stellar's
 signed 64-bit stroop range.
@@ -171,6 +563,18 @@ signed 64-bit stroop range.
   oversized memo evidence produces `actual: null` and fails the assertion.
   Lookup failures use the normal bounded, sanitized network-error path.
 - `accountExists(account)`
+- `trustlineLimitEquals(account, asset, limit)`
+- `trustlineAuthorized(account, asset, authorized)`; reads the authorization
+  state Horizon reports for the trustline and compares it to the expected
+  boolean. A missing trustline fails the assertion with `actual: null`.
+- `offerMatches(step, amount, price)`; reads the resting offer that the
+  referenced `manageSellOffer` step placed or replaced from Horizon and
+  compares its amount and price exactly using canonical decimals. A missing
+  resting offer fails the assertion with `actual: null`.
+- `offerCountEquals(account, count)`; counts the account's resting offers,
+  optionally restricted to a single `sellingAsset`/`buyingAsset` pair declared
+  together. A replacement that left a duplicate resting offer therefore fails
+  the assertion.
 
 Reports include explicit `expected` and `actual` values for every assertion,
 plus `scenarioVersion`, `scenarioSchemaVersion`, and a canonical SHA-256
@@ -361,6 +765,7 @@ The assertion expects `op_no_trust` but Stellar rejects the payment with
 `op_underfunded` because the sender's XLM balance is too low, not because a
 trustline is missing.
 
+<!-- scenario-example: expected-failure -->
 ```yaml
 # mismatch-demo.yaml  — sanitized deterministic fixture
 schemaVersion: 1
@@ -452,7 +857,10 @@ schema, and generated API types import the updated domain types directly.
 - Only `network: testnet` and `schemaVersion: 1` are accepted.
 - Unknown properties, duplicate IDs, unresolved references, native trustlines,
   invalid amounts/limits, malformed asset codes, and unsupported operations or
-  assertions are rejected before execution.
+  assertions are rejected before execution. Issuer-control steps are
+  additionally relationship-checked: `setIssuerFlags` needs an account that
+  issues a declared asset, and `setTrustlineAuthorization` and `clawback` must
+  name the referenced asset's issuer as their account.
 - Maximums: 10 accounts, 10 assets, 20 steps, 20 assertions, 16 KiB per
   submitted/file definition, and 100 files per configured directory.
 - YAML duplicate keys and aliases are rejected.

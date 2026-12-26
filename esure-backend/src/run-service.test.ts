@@ -98,6 +98,7 @@ describe("RunService", () => {
   it("tracks active runs, capacity and draining rejections, terminal totals, and duration", async () => {
     let resolveExecution!: (result: { steps: StepResult[]; assertions: AssertionResult[] }) => void;
     let now = 1_000;
+    let monotonic = 0;
     const gateway: LedgerGateway = {
       execute: vi.fn(() => new Promise<{ steps: StepResult[]; assertions: AssertionResult[] }>((resolve) => {
         resolveExecution = resolve;
@@ -108,6 +109,8 @@ describe("RunService", () => {
       gateway,
       { maxConcurrentRuns: 1, runTimeoutMs: 60_000, stepTimeoutMs: 500 },
       () => now,
+      undefined,
+      () => monotonic,
     );
 
     await service.start(dummyScenario);
@@ -117,6 +120,7 @@ describe("RunService", () => {
 
     await vi.advanceTimersByTimeAsync(0);
     now = 1_600;
+    monotonic = 600;
     resolveExecution({ steps: [dummyStep], assertions: [dummyAssertion] });
     await vi.runAllTimersAsync();
 
@@ -430,15 +434,22 @@ class FailingRunStore implements RunStore {
   }
 
   create(record: RunRecord): void {
-    if (this.failAt === "create") throw this.error;
+    if (this.failAt === "create") {
+      if (!this.#failedOnce) { this.#failedOnce = true; throw this.error; }
+    }
     this.inner.create(record);
   }
+  #failedOnce = false;
 
   get(id: string): RunRecord | undefined {
     return this.inner.get(id);
   }
 
-  update(id: string, patch: Partial<RunRecord>): void {
+  getVersioned(id: string) {
+    return this.inner.getVersioned(id);
+  }
+
+  update(id: string, patch: Partial<RunRecord>, expectedVersion: number): void {
     const isProgress = patch.steps !== undefined || patch.assertions !== undefined;
     const isFinalSuccess = patch.status === "passed";
     const isFinalFailure = patch.status === "failed";
@@ -447,7 +458,7 @@ class FailingRunStore implements RunStore {
     if (this.failAt === "finalSuccess" && isFinalSuccess) throw this.error;
     if (this.failAt === "finalFailure" && isFinalFailure) throw this.error;
 
-    this.inner.update(id, patch);
+    this.inner.update(id, patch, expectedVersion);
   }
 }
 

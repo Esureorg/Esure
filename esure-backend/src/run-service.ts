@@ -28,6 +28,8 @@ export interface RunMetricsSnapshot {
   terminalRuns: { passed: number; failed: number };
   rejectedStarts: { capacity: number; draining: number };
   runDuration: { count: number; totalMilliseconds: number };
+  /** Bounded failure-category counters keyed by safe error code (issue #423). */
+  failureCategories: Record<string, number>;
 }
 
 export interface RunLifecycleLog {
@@ -56,6 +58,7 @@ export class RunService {
   #drainingRejectedStarts = 0;
   #runDurationCount = 0;
   #runDurationTotalMilliseconds = 0;
+  #failureCounts = new Map<string, number>();
 
   constructor(
     private readonly store: RunStore,
@@ -67,10 +70,17 @@ export class RunService {
      * Monotonic clock for duration measurement (issue #213).
      * Defaults to `performance.now` so duration is immune to wall-clock jumps
      * (NTP corrections, DST, leap seconds). `now` keeps its role for
-     * wall-clock timestamps (`createdAt`, `completedAt`).
+     * wall-clock timestamps (`createdAt`, `completedAt`). Callers that inject
+     * only `now` (for example deterministic test clocks) measure duration from
+     * that same injected clock, since no monotonic source was provided.
      */
-    private readonly monotonicNow: () => number = () => performance.now(),
+    private readonly monotonicNow?: () => number,
   ) {}
+
+  /** Duration clock: the injected monotonic source when present, otherwise the injected wall clock. */
+  private hrNow(): number {
+    return this.monotonicNow?.() ?? this.now();
+  }
 
   /** True once drain() has been called; new starts are rejected after this point. */
   get draining(): boolean {
@@ -91,6 +101,7 @@ export class RunService {
       terminalRuns: { passed: this.#passedRuns, failed: this.#failedRuns },
       rejectedStarts: { capacity: this.#capacityRejectedStarts, draining: this.#drainingRejectedStarts },
       runDuration: { count: this.#runDurationCount, totalMilliseconds: this.#runDurationTotalMilliseconds },
+      failureCategories: Object.fromEntries(this.#failureCounts),
     };
   }
 
@@ -143,7 +154,7 @@ export class RunService {
       resolveExecution();
       throw error;
     }
-    const startedAt = this.monotonicNow();
+    const startedAt = this.hrNow();
     this.logger?.info({
       event: "run.started",
       runId: run.id,
@@ -161,49 +172,65 @@ export class RunService {
     return Promise.resolve(this.store.get(id));
   }
 
-  async execute(id: string, scenario: ValidatedScenario, startedAt = this.hrNow(), requestId?: string): Promise<void> {
+  async execute(id: string, scenario: ValidatedScenario, startedAt = this.monotonicNow(), requestId?: string): Promise<void> {
     const controller = new AbortController();
     this.#activeControllers.add(controller);
+    let acceptingProgress = true;
     let progressUpdates = Promise.resolve();
     let outcome: "passed" | "failed" = "failed";
     let errorCode: string | undefined;
+    let revision = 0;
+    const update = async (patch: Partial<RunReport>, expectedVersion = revision): Promise<void> => {
+      await this.store.update(id, patch, expectedVersion);
+      revision = expectedVersion + 1;
+    };
     try {
-      await this.store.update(id, { status: "validating" });
+      const initial = await this.store.getVersioned(id);
+      if (!initial) throw new Error(`Run ${id} does not exist`);
+      revision = initial.revision;
+      await update({ status: "validating" });
       // If drain() was called between start() and this point, abort immediately.
       if (this.#draining) controller.abort();
-      await this.store.update(id, { status: "running" });
+      await update({ status: "running" });
+      if (controller.signal.aborted) throw new ShutdownError();
       const execution = this.ledger.execute(scenario, {
         signal: controller.signal,
         stepTimeoutMs: this.options.stepTimeoutMs,
         onStep: (step) => {
+          if (!acceptingProgress || controller.signal.aborted) return;
           progressUpdates = progressUpdates.then(async () => {
-            const current = await this.store.get(id);
-            if (!current || current.status === "passed" || current.status === "failed") return;
-            const steps = [...current.steps, step];
-            await this.store.update(id, { steps, summary: summarize(steps, current.assertions) });
+            const current = await this.store.getVersioned(id);
+            if (!current || current.report.status === "passed" || current.report.status === "failed") return;
+            const steps = [...current.report.steps, step];
+            await update({ steps, summary: summarize(steps, current.report.assertions) }, current.revision);
           });
         },
         onAssertion: (assertion) => {
+          if (!acceptingProgress || controller.signal.aborted) return;
           progressUpdates = progressUpdates.then(async () => {
-            const current = await this.store.get(id);
-            if (!current || current.status === "passed" || current.status === "failed") return;
-            const assertions = [...current.assertions, assertion];
-            await this.store.update(id, { assertions, summary: summarize(current.steps, assertions) });
+            const current = await this.store.getVersioned(id);
+            if (!current || current.report.status === "passed" || current.report.status === "failed") return;
+            const assertions = [...current.report.assertions, assertion];
+            await update({ assertions, summary: summarize(current.report.steps, assertions) }, current.revision);
           });
         },
       });
       execution.catch(() => {});
       const result = await withTimeout(
-        execution,
+        abortable(execution, controller.signal),
         this.options.runTimeoutMs,
         () => new RunTimeoutError(this.options.runTimeoutMs),
         () => controller.abort(),
       );
-      await progressUpdates;
+      acceptingProgress = false;
+      await progressUpdates.catch(() => {});
       const summary = summarize(result.steps, result.assertions);
       const passed = summary.stepsFailed === 0 && summary.assertionsFailed === 0;
       errorCode = passed ? undefined : "ASSERTION_FAILED";
-      await this.safeUpdate(id, {
+      if (!passed) {
+        this.#failureCounts.set("ASSERTION_FAILED", (this.#failureCounts.get("ASSERTION_FAILED") ?? 0) + 1);
+      }
+      await this.#safeUpdate(id, {
         status: passed ? "passed" : "failed",
         completedAt: new Date(this.now()).toISOString(),
         steps: result.steps,
@@ -217,9 +244,10 @@ export class RunService {
             retryable: false,
           },
         }),
-      });
+      }, revision);
       outcome = passed ? "passed" : "failed";
     } catch (error) {
+      acceptingProgress = false;
       await progressUpdates.catch(() => {});
       let current: RunReport | undefined;
       try {
@@ -231,21 +259,23 @@ export class RunService {
       const assertions = current?.assertions ?? [];
       const normalizedError = normalizeError(error);
       errorCode = SAFE_RUN_ERROR_CODES.has(normalizedError.code) ? normalizedError.code : "INTERNAL_ERROR";
-      await this.safeUpdate(id, {
+      // Issue #423: track failure category by safe error code.
+      this.#failureCounts.set(errorCode, (this.#failureCounts.get(errorCode) ?? 0) + 1);
+      await this.#safeUpdate(id, {
         status: "failed",
         completedAt: new Date(this.now()).toISOString(),
         steps,
         assertions,
         summary: summarize(steps, assertions),
         error: normalizedError,
-      });
+      }, revision);
     } finally {
       controller.abort();
       this.#activeControllers.delete(controller);
       this.#activeRuns -= 1;
       if (outcome === "passed") this.#passedRuns += 1;
       else this.#failedRuns += 1;
-      const durationMs = Math.max(0, this.monotonicNow() - startedAt);
+      const durationMs = Math.max(0, this.hrNow() - startedAt);
       this.#runDurationCount += 1;
       this.#runDurationTotalMilliseconds += durationMs;
       this.logger?.info({
@@ -266,9 +296,9 @@ export class RunService {
    * lifecycle. Capacity release and terminal metrics live in the caller's
    * finally block, so a throwing update must never reject execute().
    */
-  async #safeUpdate(id: string, patch: Parameters<RunStore["update"]>[1]): Promise<void> {
+  async #safeUpdate(id: string, patch: Parameters<RunStore["update"]>[1], expectedVersion: number): Promise<void> {
     try {
-      await this.store.update(id, patch);
+      await this.store.update(id, patch, expectedVersion);
     } catch {
       // Swallow: the run is already terminal from the service's perspective.
     }
@@ -292,4 +322,33 @@ function normalizeError(error: unknown): RunError {
     category: "internal",
     retryable: false,
   };
+}
+
+function abortable<T>(execution: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new ShutdownError());
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new ShutdownError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    execution.then(
+      (result) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    );
+  });
 }

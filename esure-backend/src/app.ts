@@ -1,12 +1,17 @@
 import { createHash } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 export type AppInstance = FastifyInstance & { runs: RunService };
 
 export async function closeAfterDrain(app: { close: () => Promise<void>; runs: Pick<AppInstance["runs"], "drain" | "cancelActive"> }, timeoutMs: number): Promise<void> {
   const draining = app.runs.drain();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let deadlineExpired = false;
   const deadline = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, timeoutMs);
+    timer = setTimeout(() => {
+      deadlineExpired = true;
+      resolve();
+    }, timeoutMs);
     timer.unref();
   });
   try {
@@ -14,12 +19,15 @@ export async function closeAfterDrain(app: { close: () => Promise<void>; runs: P
   } finally {
     if (timer) clearTimeout(timer);
   }
-  app.runs.cancelActive();
+  if (deadlineExpired) {
+    app.runs.cancelActive();
+    await draining;
+  }
   await app.close();
 }
 import type { AppConfig } from "./config.js";
 import type { LedgerGateway, RunReport, ValidatedScenario } from "./domain.js";
-import { RunCapacityError, RunDrainingError } from "./errors.js";
+import { isRetrySafeRunStartError, RunCapacityError, RunDrainingError } from "./errors.js";
 import { DatabaseUnavailableError } from "./database.js";
 import { openApiDocument } from "./openapi.js";
 import { FixedWindowRateLimiter } from "./rate-limiter.js";
@@ -34,7 +42,7 @@ import { PersistenceCoordinator } from "./persistence.js";
 import { ScenarioIntegrityError } from "./published-scenarios.js";
 import { IdempotencyStore } from "./idempotency-store.js";
 
-interface BuildAppOptions { config: AppConfig; ledger?: LedgerGateway; logger?: boolean | { level: string }; runLogger?: RunLifecycleLogger; clock?: () => number; }
+interface BuildAppOptions { config: AppConfig; ledger?: LedgerGateway; logger?: boolean | { level: string }; runLogger?: RunLifecycleLogger; clock?: () => number; monotonicClock?: () => number; }
 
 const runBodySchema = {
   type: "object", additionalProperties: false, required: ["scenarioId"],
@@ -54,7 +62,7 @@ const scenarioIdParamsSchema = {
 
 /**
  * Params schema for run routes that accept a runId path parameter.
- * Validates UUID v4 format before hitting the store, returning a stable 400
+ * Validates UUID syntax before hitting the store, returning a stable 400
  * instead of letting PostgreSQL reject the value mid-query. Issue #220.
  */
 const runIdParamsSchema = {
@@ -66,7 +74,7 @@ const runIdParamsSchema = {
       type: "string",
       minLength: 36,
       maxLength: 36,
-      pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      pattern: "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
     },
   },
 } as const;
@@ -86,7 +94,7 @@ const historyQuerySchema = {
   additionalProperties: false,
   properties: {
     limit: { type: "string", minLength: 1, maxLength: 3, pattern: "^[0-9]+$" },
-    cursor: { type: "string", minLength: 1, maxLength: 10, pattern: "^[0-9]+$" },
+    cursor: { type: "string", minLength: 1, maxLength: 10, pattern: "^[1-9][0-9]*$" },
   },
 } as const;
 
@@ -101,6 +109,7 @@ const IDEMPOTENCY_KEY_MAX_LENGTH = 128;
 
 export function buildApp(options: BuildAppOptions): AppInstance {
   const clock = options.clock ?? Date.now;
+  const monotonicClock = options.monotonicClock ?? (() => performance.now());
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: options.config.bodyLimitBytes, ajv: { customOptions: { removeAdditional: false } } });
   app.addContentTypeParser(["application/yaml", "application/x-yaml", "text/yaml"], { parseAs: "string" }, (_request, body, done) => done(null, body));
   // Issue #77: fastify's default text/plain parser would otherwise accept
@@ -114,13 +123,15 @@ export function buildApp(options: BuildAppOptions): AppInstance {
   const persistence = new PersistenceCoordinator(options.config, registry);
   app.addHook("onReady", async () => persistence.initialize());
   app.addHook("onClose", async () => persistence.close());
-  const limiter = new FixedWindowRateLimiter(options.config.rateLimitWindowMs);
+  const limiter = new FixedWindowRateLimiter(options.config.rateLimitWindowMs, 10_000, monotonicClock);
 
   // Idempotency store shared across both run-creation endpoints (issue #72).
   // RunService.start returns Promise<RunReport>, so T = RunReport.
   const idempotency = new IdempotencyStore<RunReport>(
     options.config.idempotencyMaxEntries,
     options.config.idempotencyRetentionMs,
+    clock,
+    isRetrySafeRunStartError,
   );
 
   app.addHook("onRequest", async (request, reply) => {
@@ -133,14 +144,14 @@ export function buildApp(options: BuildAppOptions): AppInstance {
     const isRunCreation = request.method === "POST" && (path === "/api/v1/runs" || path === "/api/v1/runs/definitions");
     const limit = isRunCreation ? options.config.runRateLimitMax : options.config.rateLimitMax;
     const result = limiter.consume(`${isRunCreation ? "run" : "global"}:${request.ip}`, limit);
-    reply.header("x-ratelimit-limit", limit).header("x-ratelimit-remaining", result.remaining);
+    reply
+      .header("x-ratelimit-limit", limit)
+      .header("x-ratelimit-remaining", result.remaining)
+      .header("x-ratelimit-reset", result.resetAfterSeconds);
     if (!result.allowed) { reply.header("retry-after", result.retryAfterSeconds); return reply.code(429).send(apiError("RATE_LIMITED", "Request limit exceeded. Try again later.", request.id)); }
   });
   const ledger = options.ledger ?? new StellarTestnetGateway(options.config.horizonUrl, options.config.friendbotUrl, {
     maxConcurrentFriendbotRequests: options.config.maxConcurrentFriendbotRequests,
-  });
-  const runs = new RunService(persistence.runStore ?? new InMemoryRunStore(options.config.maxStoredRuns, options.config.runRetentionMs), ledger, {
-    maxConcurrentRuns: options.config.maxConcurrentRuns, runTimeoutMs: options.config.runTimeoutMs, stepTimeoutMs: options.config.stepTimeoutMs,
   });
   const runs = new RunService(persistence.runStore ?? new InMemoryRunStore(options.config.maxStoredRuns, options.config.runRetentionMs, clock), ledger, {
     maxConcurrentRuns: options.config.maxConcurrentRuns, runTimeoutMs: options.config.runTimeoutMs, stepTimeoutMs: options.config.stepTimeoutMs,
@@ -162,6 +173,11 @@ export function buildApp(options: BuildAppOptions): AppInstance {
         "# TYPE esure_terminal_runs_total counter",
         `esure_terminal_runs_total{outcome="passed"} ${metrics.terminalRuns.passed}`,
         `esure_terminal_runs_total{outcome="failed"} ${metrics.terminalRuns.failed}`,
+        "# HELP esure_run_failure_categories_total Failed runs by safe error code (issue #423).",
+        "# TYPE esure_run_failure_categories_total counter",
+        ...Object.entries(metrics.failureCategories).map(
+          ([code, count]) => `esure_run_failure_categories_total{code="${code}"} ${count}`
+        ),
         "# HELP esure_rejected_run_starts_total Rejected starts by fixed reason.",
         "# TYPE esure_rejected_run_starts_total counter",
         `esure_rejected_run_starts_total{reason="capacity"} ${metrics.rejectedStarts.capacity}`,
@@ -192,6 +208,12 @@ export function buildApp(options: BuildAppOptions): AppInstance {
           "# HELP esure_db_pool_waiting Requests waiting for a pool client.",
           "# TYPE esure_db_pool_waiting gauge",
           `esure_db_pool_waiting ${pool.waitingCount}`,
+          "# HELP esure_db_pool_max Configured maximum pool clients.",
+          "# TYPE esure_db_pool_max gauge",
+          `esure_db_pool_max ${pool.maxCount}`,
+          "# HELP esure_db_pool_saturated Pool saturation state (1 saturated, 0 recovered).",
+          "# TYPE esure_db_pool_saturated gauge",
+          `esure_db_pool_saturated ${pool.saturated ? 1 : 0}`,
           "# HELP esure_db_pool_errors_total Pool idle-error events (sanitized count only).",
           "# TYPE esure_db_pool_errors_total counter",
           `esure_db_pool_errors_total ${pool.poolErrorCount}`,
@@ -207,8 +229,22 @@ export function buildApp(options: BuildAppOptions): AppInstance {
   app.get("/ready", async (_request, reply) => {
     if (runs.draining) return reply.code(503).send({ status: "unavailable", network: "testnet", reason: "draining" });
     const ready = await persistence.check();
-    if (!ready) return reply.code(503).send({ status: "unavailable", network: "testnet", database: "unavailable" });
-    return { status: "ready", network: "testnet", database: persistence.state === "disabled" ? "disabled" : "ready" };
+    if (!ready) {
+      const pool = persistence.database?.poolHealth();
+      return reply.code(503).send({
+        status: "unavailable",
+        network: "testnet",
+        database: "unavailable",
+        ...(pool ? { pool: { totalCount: pool.totalCount, idleCount: pool.idleCount, waitingCount: pool.waitingCount, maxCount: pool.maxCount, saturated: pool.saturated } } : {}),
+      });
+    }
+    const pool = persistence.database?.poolHealth();
+    return {
+      status: "ready",
+      network: "testnet",
+      database: persistence.state === "disabled" ? "disabled" : "ready",
+      ...(pool ? { pool: { totalCount: pool.totalCount, idleCount: pool.idleCount, waitingCount: pool.waitingCount, maxCount: pool.maxCount, saturated: pool.saturated } } : {}),
+    };
   });
   app.get("/openapi.json", async () => openApiDocument());
 
@@ -235,7 +271,8 @@ export function buildApp(options: BuildAppOptions): AppInstance {
     // Always include explicit revalidation directives so both browsers and
     // reverse proxies know the resource must be revalidated before reuse.
     reply.header("ETag", etag).header("Cache-Control", "no-cache");
-    const ifNoneMatch = (request.headers["if-none-match"] as string | undefined)?.trim();
+    const header = request.headers["if-none-match"];
+    const ifNoneMatch = Array.isArray(header) ? header.join(",") : header;
     if (ifNoneMatch && matchesETag(ifNoneMatch, etag)) {
       return reply.code(304).send();
     }
@@ -329,16 +366,9 @@ export function buildApp(options: BuildAppOptions): AppInstance {
       if (outcome.status === "capacity") {
         return reply.code(503).send(apiError("IDEMPOTENCY_CAPACITY", "The idempotency store is at capacity. Retry without an Idempotency-Key or try again later.", request.id));
       }
-      // Both "created" and "existing" return the settled result of the original
-      // promise, which may be from a concurrent or prior request.
-      // Release the key on pre-admission failures (issue #215) so a subsequent
-      // request with the same key can succeed without being treated as a duplicate.
-      try {
-        return reply.code(202).send(await outcome.entry.result);
-      } catch (err) {
-        if (err instanceof RunCapacityError) idempotency.release(idempotencyKey);
-        throw err;
-      }
+      // Both "created" and "existing" return the original promise. The store
+      // releases only known pre-admission failures so same-key retries can start.
+      return reply.code(202).send(await outcome.entry.result);
     }
 
     return reply.code(202).send(await runs.start(scenario, request.id));
@@ -360,12 +390,7 @@ export function buildApp(options: BuildAppOptions): AppInstance {
       if (outcome.status === "capacity") {
         return reply.code(503).send(apiError("IDEMPOTENCY_CAPACITY", "The idempotency store is at capacity. Retry without an Idempotency-Key or try again later.", request.id));
       }
-      try {
-        return reply.code(202).send(await outcome.entry.result);
-      } catch (err) {
-        if (err instanceof RunCapacityError) idempotency.release(idempotencyKey);
-        throw err;
-      }
+      return reply.code(202).send(await outcome.entry.result);
     }
 
     return reply.code(202).send(await runs.start(scenario, request.id));
@@ -434,24 +459,52 @@ function catalogueETag(items: { id: string; version: number; contentHash: string
   return `"${digest}"`;
 }
 
-/**
- * Returns true when the If-None-Match header value matches the given strong
- * ETag.  Handles:
- *   - wildcard: `*`
- *   - comma-separated lists of quoted tags (RFC 9110 §13.1.2)
- *   - weak tags: W/"..." is treated as equivalent to its strong counterpart
- *     for the purpose of conditional GETs (issue #221).
- * The list is bounded to 32 candidates to prevent linear-scan abuse.
- */
+const IF_NONE_MATCH_MAX_LENGTH = 8_192;
+const IF_NONE_MATCH_MAX_TAGS = 32;
+
 function matchesETag(ifNoneMatch: string, etag: string): boolean {
-  if (!ifNoneMatch) return false;
-  const candidates = ifNoneMatch.split(",").slice(0, 32);
-  return candidates.some((candidate) => {
-    const tag = candidate.trim();
-    if (tag === "*") return true;
-    const normalized = tag.startsWith("W/") ? tag.slice(2) : tag;
-    return normalized === etag;
-  });
+  if (!ifNoneMatch || ifNoneMatch.length > IF_NONE_MATCH_MAX_LENGTH) return false;
+
+  let index = 0;
+  const skipWhitespace = () => {
+    while (ifNoneMatch[index] === " " || ifNoneMatch[index] === "\t") index += 1;
+  };
+  skipWhitespace();
+  if (ifNoneMatch[index] === "*") {
+    index += 1;
+    skipWhitespace();
+    return index === ifNoneMatch.length;
+  }
+
+  let tagCount = 0;
+  let matched = false;
+  while (index < ifNoneMatch.length) {
+    if (tagCount === IF_NONE_MATCH_MAX_TAGS) return false;
+    const weak = ifNoneMatch.startsWith("W/", index);
+    if (weak) index += 2;
+    if (ifNoneMatch[index] !== '"') return false;
+
+    const start = index;
+    index += 1;
+    while (index < ifNoneMatch.length && ifNoneMatch[index] !== '"') {
+      const code = ifNoneMatch.charCodeAt(index);
+      if (code !== 0x21 && !(code >= 0x23 && code <= 0x7e) && !(code >= 0x80 && code <= 0xff)) return false;
+      index += 1;
+    }
+    if (ifNoneMatch[index] !== '"') return false;
+    index += 1;
+
+    const candidate = ifNoneMatch.slice(start, index);
+    if (candidate === etag) matched = true;
+    tagCount += 1;
+    skipWhitespace();
+    if (index === ifNoneMatch.length) return false;
+    if (ifNoneMatch[index] !== ",") return false;
+    index += 1;
+    skipWhitespace();
+    if (index === ifNoneMatch.length || ifNoneMatch[index] === "*") return false;
+  }
+  return matched;
 }
 
 function sendConditionalRunReport(
@@ -497,8 +550,10 @@ function requestFingerprint(body: unknown): string {
  * to the same INVALID_REQUEST envelope used for shape failures.
  */
 function parseBoundedInt(value: string, minimum: number, maximum: number): number | undefined {
+  if (!/^[1-9][0-9]*$/.test(value)) return undefined;
+  if (value.length > 16) return undefined;
   const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed < minimum || parsed > maximum) return undefined;
+  if (!Number.isSafeInteger(parsed) || parsed < minimum || parsed > maximum) return undefined;
   return parsed;
 }
 

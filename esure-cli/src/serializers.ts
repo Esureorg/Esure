@@ -69,7 +69,7 @@ export function generateJunitXml(runs: JunitRunInput[]): string {
       let suiteFailures = 0;
 
       for (const step of steps) {
-        const name = escapeXml(`step ${step.id}: ${step.message}`);
+        const name = escapeXml(`step:${step.id}`);
         if (step.status === "failed") {
           suiteFailures += 1;
           const msg = escapeXml(step.message);
@@ -80,13 +80,18 @@ export function generateJunitXml(runs: JunitRunInput[]): string {
           );
         } else {
           cases.push(
-            `    <testcase classname="${escapeXml(run.scenarioId)}" name="${name}" time="0"/>`,
+            `    <testcase classname="${escapeXml(run.scenarioId)}" name="${name}" time="0">\n` +
+            `      <system-out>${escapeXml(step.message)}</system-out>\n` +
+            `    </testcase>`,
           );
         }
       }
 
+      const assertionOccurrences = new Map<string, number>();
       for (const assertion of assertions) {
-        const name = escapeXml(`assertion ${assertion.type}: ${assertion.message}`);
+        const occurrence = assertionOccurrences.get(assertion.type) ?? 0;
+        assertionOccurrences.set(assertion.type, occurrence + 1);
+        const name = escapeXml(`assertion:${assertion.type}:${occurrence + 1}`);
         if (assertion.status === "failed") {
           suiteFailures += 1;
           const msg = escapeXml(assertion.message);
@@ -97,7 +102,9 @@ export function generateJunitXml(runs: JunitRunInput[]): string {
           );
         } else {
           cases.push(
-            `    <testcase classname="${escapeXml(run.scenarioId)}" name="${name}" time="0"/>`,
+            `    <testcase classname="${escapeXml(run.scenarioId)}" name="${name}" time="0">\n` +
+            `      <system-out>${escapeXml(assertion.message)}</system-out>\n` +
+            `    </testcase>`,
           );
         }
       }

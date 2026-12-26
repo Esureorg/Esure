@@ -14,9 +14,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app.js";
 import type { LedgerExecution, LedgerGateway, Scenario } from "../src/domain.js";
 import type { AppConfig } from "../src/config.js";
-import { scenarioSchemaV1 } from "../src/scenario-schema.js";
-import { createScenarioRegistry } from "../src/scenario-registry.js";
-import { completeScenario } from "./fixtures.js";
+import { prepareScenario, deriveCategories } from "../src/scenario-loader.js";
+import { ScenarioValidationError, scenarioSchemaV1 } from "../src/scenario-schema.js";
+import { createScenarioRegistry } from "../src/scenarios.js";
+import { completeScenario, pathPaymentSendMaxExceededScenario } from "./fixtures.js";
 
 // ── shared config / ledger ─────────────────────────────────────────────────
 
@@ -44,6 +45,8 @@ const config: AppConfig = {
   databaseConnectionTimeoutMs: 5_000,
   databaseQueryTimeoutMs: 5_000,
   databaseIdleTimeoutMs: 10_000,
+  idempotencyMaxEntries: 1_000,
+  idempotencyRetentionMs: 86_400_000,
 };
 
 function createMockLedger(): LedgerGateway {
@@ -106,6 +109,53 @@ describe("Issue #69 — catalogue ETag and If-None-Match", () => {
 
     const second = await app.inject({ method: "GET", url: "/api/v1/scenarios", headers: { "if-none-match": weak } });
     expect(second.statusCode).toBe(304);
+  });
+
+  it("matches a bounded If-None-Match list with comma-containing tags", async () => {
+    const app = createApp();
+    const first = await app.inject({ method: "GET", url: "/api/v1/scenarios" });
+    const etag = first.headers["etag"] as string;
+    const second = await app.inject({
+      method: "GET",
+      url: "/api/v1/scenarios",
+      headers: { "if-none-match": `"tag,with,commas", W/${etag}` },
+    });
+    expect(second.statusCode).toBe(304);
+  });
+
+  it("matches the If-None-Match wildcard", async () => {
+    const response = await createApp().inject({
+      method: "GET",
+      url: "/api/v1/scenarios",
+      headers: { "if-none-match": "*" },
+    });
+    expect(response.statusCode).toBe(304);
+  });
+
+  it("does not scan beyond the bounded If-None-Match list", async () => {
+    const app = createApp();
+    const first = await app.inject({ method: "GET", url: "/api/v1/scenarios" });
+    const etag = first.headers["etag"] as string;
+    const candidates = [...Array.from({ length: 32 }, (_, index) => `"tag-${index}"`), etag];
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/v1/scenarios",
+      headers: { "if-none-match": candidates.join(",") },
+    });
+    expect(response.statusCode).toBe(200);
+  });
+
+  it("ignores malformed If-None-Match values instead of returning 304", async () => {
+    const app = createApp();
+    const first = await app.inject({ method: "GET", url: "/api/v1/scenarios" });
+    const etag = first.headers["etag"] as string;
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/v1/scenarios",
+      headers: { "if-none-match": `${etag}, "unterminated` },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toHaveProperty("items");
   });
 
   it("returns 200 with a body when If-None-Match does not match", async () => {
@@ -335,6 +385,51 @@ describe("Issue #72 — Idempotency-Key header for POST /api/v1/runs", () => {
     expect(conflict.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
   });
 
+  it("allows same-key retry after run capacity rejects the start before admission", async () => {
+    let releaseFirst!: (result: LedgerExecution) => void;
+    let firstExecution = true;
+    const ledger: LedgerGateway = {
+      execute: vi.fn((_scenario: Scenario) => {
+        if (firstExecution) {
+          firstExecution = false;
+          return new Promise<LedgerExecution>((resolve) => { releaseFirst = resolve; });
+        }
+        return Promise.resolve({ steps: [], assertions: [] });
+      }),
+    };
+    const app = createApp({ maxConcurrentRuns: 1 }, ledger);
+    const payload = { scenarioId: "xlm-payment" };
+    const first = await app.inject({ method: "POST", url: "/api/v1/runs", payload });
+    expect(first.statusCode).toBe(202);
+    await vi.waitFor(() => expect(ledger.execute).toHaveBeenCalledTimes(1));
+
+    const key = "retry-after-capacity";
+    const rejected = await app.inject({
+      method: "POST",
+      url: "/api/v1/runs",
+      payload,
+      headers: { "idempotency-key": key },
+    });
+    expect(rejected.statusCode).toBe(503);
+    expect(rejected.json().error.code).toBe("RUNNER_AT_CAPACITY");
+
+    releaseFirst({ steps: [], assertions: [] });
+    await vi.waitFor(async () => {
+      const report = await app.inject({ method: "GET", url: `/api/v1/runs/${first.json().id}` });
+      expect(report.json().status).toBe("passed");
+    });
+
+    const retry = await app.inject({
+      method: "POST",
+      url: "/api/v1/runs",
+      payload,
+      headers: { "idempotency-key": key },
+    });
+    expect(retry.statusCode).toBe(202);
+    expect(retry.json().id).not.toBe(first.json().id);
+    await vi.waitFor(() => expect(ledger.execute).toHaveBeenCalledTimes(2));
+  });
+
   it("does not deduplicate when no Idempotency-Key header is provided", async () => {
     const app = createApp();
     const payload = { scenarioId: "xlm-payment" };
@@ -461,35 +556,107 @@ describe("Issue #291 — path-payment-direct fixture (empty path)", () => {
     expect(started.json().scenarioContentHash).toBe(item.contentHash);
   });
 
-  it("loads the fixture with an empty path and executes it against the deterministic harness", async () => {
+  it("loads the fixture with an empty intermediate path and direct liquidity", () => {
     const registry = createScenarioRegistry();
     const scenario = registry.find("path-payment-direct");
     expect(scenario).toBeDefined();
     expect(scenario!.id).toBe("path-payment-direct");
 
     // The fixture must use a direct offer: no intermediate path assets.
-    const pathPaymentStep = scenario!.steps.find((s) => s.type === "pathPayment");
+    const pathPaymentStep = scenario!.steps.find((s) => s.type === "pathPaymentStrictReceive");
     expect(pathPaymentStep).toBeDefined();
-    const path = (pathPaymentStep as { path?: unknown[] }).path;
-    expect(path).toEqual([]);
-
-    // Execute against the deterministic mock ledger harness.
-    const ledger = createMockLedger();
-    const execution = await ledger.execute(scenario!);
-
-    // The direct path-payment step must be confirmed.
-    const step = execution.steps.find((s) => s.id === "pay");
-    expect(step).toBeDefined();
-    expect(step!.status).toBe("passed");
+    expect((pathPaymentStep as { path?: unknown[] }).path).toEqual([]);
 
     // The delivered destination balance must match the fixture's expected amount.
-    const balanceAssertion = execution.assertions.find((a) => a.type === "balanceEquals");
-    expect(balanceAssertion).toBeDefined();
-    expect(balanceAssertion!.status).toBe("passed");
-    expect(balanceAssertion!.expected).toBe("5");
-    expect(balanceAssertion!.actual).toBe("5");
+    const balanceAssertion = scenario!.assertions.find((a) => a.type === "balanceEquals");
+    expect(balanceAssertion).toMatchObject({ account: "recipient", asset: "usdc", amount: "5" });
+    expect(scenario!.assertions.some((a) => a.type === "transactionConfirmed")).toBe(true);
   });
 });
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Strict-receive sendMax-bounded rejection fixture
+// ══════════════════════════════════════════════════════════════════════════════
+
+describe("strict-receive sendMax-bounded rejection fixture", () => {
+  it("loads the bundled fixture with an exact expected failure and unchanged destination balance", () => {
+    const registry = createScenarioRegistry();
+    const scenario = registry.find("path-payment-sendmax-exceeded");
+    expect(scenario).toBeDefined();
+
+    const pathStep = scenario!.steps.find((s) => s.type === "pathPaymentStrictReceive") as
+      | { id: string; sendMax?: string; destAmount?: string; path?: string[] }
+      | undefined;
+    expect(pathStep).toMatchObject({ sendMax: "1", destAmount: "5", path: ["eur"] });
+
+    expect(scenario!.assertions).toEqual(expect.arrayContaining([
+      { type: "stepFailedWith", step: pathStep!.id, transactionCode: "tx_failed", operationCodes: ["op_too_few_offers"] },
+      { type: "balanceEquals", account: "recipient", asset: "usdc", amount: "0" },
+    ]));
+    expect(scenario!.accounts.map((account) => account.id)).toEqual(["sender", "market-maker", "recipient", "issuer"]);
+  });
+
+  it("validates the equivalent inline definition and derives path-payment plus failure-assertion categories", () => {
+    const definition = pathPaymentSendMaxExceededScenario();
+    const prepared = prepareScenario(definition);
+    expect(prepared.id).toBe("path-payment-sendmax-exceeded");
+    expect(prepared.contentHash).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(prepared.steps.some((step) => step.type === "manageSellOffer")).toBe(true);
+    expect(deriveCategories(prepared)).toContain("path-payment");
+    expect(deriveCategories(prepared)).toContain("failure-assertion");
+    expect(deriveCategories(prepared)).not.toContain("issuer-controls");
+  });
+
+  it("starts the bundled fixture through the public run endpoint", async () => {
+    const app = createApp();
+    const catalogue = await app.inject({ method: "GET", url: "/api/v1/scenarios" });
+    const item = catalogue.json().items.find((s: { id: string }) => s.id === "path-payment-sendmax-exceeded");
+    expect(item).toBeDefined();
+
+    const started = await app.inject({
+      method: "POST",
+      url: "/api/v1/runs",
+      payload: { scenarioId: "path-payment-sendmax-exceeded" },
+    });
+    expect(started.statusCode).toBe(202);
+    expect(started.json().scenarioContentHash).toBe(item.contentHash);
+  });
+});
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Issuer authorization and clawback fixture (schema-level coverage)
+// ══════════════════════════════════════════════════════════════════════════════
+
+describe("issuer authorization and clawback fixture", () => {
+  it("loads the bundled fixture with issuer-control steps and authorization assertions", () => {
+    const registry = createScenarioRegistry();
+    const scenario = registry.find("authorized-trustline-clawback");
+    expect(scenario).toBeDefined();
+
+    expect(scenario!.steps.map((step) => step.type)).toEqual([
+      "setIssuerFlags", "changeTrust", "changeTrust", "payment", "setTrustlineAuthorization",
+      "payment", "clawback", "setTrustlineAuthorization", "payment",
+    ]);
+    expect(scenario!.assertions.filter((assertion) => assertion.type === "trustlineAuthorized"))
+      .toEqual([
+        { type: "trustlineAuthorized", account: "holder", asset: "claw-asset", authorized: false },
+        { type: "trustlineAuthorized", account: "recipient", asset: "claw-asset", authorized: false },
+      ]);
+    expect(scenario!.assertions.filter((assertion) => assertion.type === "stepFailedWith").map((assertion) => assertion.operationCodes))
+      .toEqual([["op_not_authorized"], ["op_src_not_authorized"]]);
+    expect(deriveCategories(scenario!)).toEqual(["payment", "trust", "issuer-controls", "failure-assertion"]);
+  });
+
+  it("rejects issuer-control steps whose account is not the referenced asset issuer", () => {
+    const registry = createScenarioRegistry();
+    const scenario = registry.find("authorized-trustline-clawback")!;
+    const { contentHash: _hash, ...definition } = structuredClone(scenario);
+    const clawback = definition.steps.find((step) => step.type === "clawback");
+    if (clawback?.type === "clawback") clawback.account = "holder";
+    expect(() => prepareScenario(definition)).toThrow(ScenarioValidationError);
+  });
+});
+
 
 describe("Issue #72 — Idempotency-Key header for POST /api/v1/runs/definitions", () => {
   it("deduplicates identical inline definition runs", async () => {

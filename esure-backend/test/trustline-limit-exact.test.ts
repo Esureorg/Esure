@@ -2,7 +2,7 @@ import { Account, Asset, Horizon, Transaction } from "@stellar/stellar-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createScenarioRegistry } from "../src/scenarios.js";
 import { prepareScenario } from "../src/scenario-loader.js";
-import { StellarTestnetGateway } from "../src/stellar-gateway.js";
+import { StellarTestnetGateway, canonicalDecimal } from "../src/stellar-gateway.js";
 import { InMemoryRunStore } from "../src/run-store.js";
 import { RunService } from "../src/run-service.js";
 
@@ -73,8 +73,8 @@ describe("exact trustline limit fixture", () => {
     const paymentOperation = payment.operations[0]!;
     if (trustOperation.type !== "changeTrust" || paymentOperation.type !== "payment") throw new Error("Unexpected operation types");
     if (!(trustOperation.line instanceof Asset)) throw new Error("Expected a classic issued asset");
-    expect(trustOperation.limit).toBe("100.1234567");
-    expect(paymentOperation.amount).toBe(trustOperation.limit);
+    expect(trustOperation.limit && canonicalDecimal(trustOperation.limit)).toBe("100.1234567");
+    expect(canonicalDecimal(paymentOperation.amount)).toBe("100.1234567");
     expect(paymentOperation.asset.getCode()).toBe("LIMITED");
     expect(paymentOperation.asset.getIssuer()).toBe(payment.source);
     expect(trustOperation.line.getIssuer()).toBe(payment.source);

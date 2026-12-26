@@ -129,6 +129,14 @@ let database: Database;
       await app.ready();
       const items = (await app.inject({ method: "GET", url: "/api/v1/scenarios" })).json().items;
       expect(items.length).toBeGreaterThanOrEqual(10);
+      const xlm = items.find((item: { id: string }) => item.id === "xlm-payment");
+      expect(xlm).toMatchObject({
+        id: "xlm-payment",
+        version: expect.any(Number),
+        publishedAt: expect.any(String),
+        updatedAt: expect.any(String),
+        versionCount: expect.any(Number),
+      });
       expect((await app.inject({ method: "GET", url: "/api/v1/scenarios/xlm-payment/versions?limit=1" })).json().items).toHaveLength(1);
       expect((await app.inject({ method: "GET", url: "/api/v1/scenarios/xlm-payment/versions/1" })).json()).toMatchObject({ id: "xlm-payment", version: 1 });
       const exported = await app.inject({ method: "GET", url: "/api/v1/scenarios/xlm-payment/versions/1/export?format=yaml" });
@@ -272,6 +280,7 @@ function databaseConfig(databaseUrl: string): AppConfig {
     rateLimitMax: 100, runRateLimitMax: 50, rateLimitWindowMs: 60_000, bodyLimitBytes: 16_384,
     persistenceMode: "published", databaseUrl, databasePoolMax: 5, databaseConnectionTimeoutMs: 5_000, databaseQueryTimeoutMs: 5_000, databaseIdleTimeoutMs: 10_000,
     runPersistenceEnabled: false,
+    idempotencyMaxEntries: 1_000, idempotencyRetentionMs: 86_400_000,
   };
 }
 

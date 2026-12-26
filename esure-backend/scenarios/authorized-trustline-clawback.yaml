@@ -1,0 +1,104 @@
+schemaVersion: 1
+id: authorized-trustline-clawback
+version: 1
+name: Issuer authorization and clawback controls
+description: Enable issuer authorization and clawback flags, reject a payment to an unauthorized trustline with op_not_authorized, authorize the holder, issue funds, claw part of them back, revoke authorization, and reject the holder's outgoing payment with op_src_not_authorized.
+network: testnet
+accounts:
+  - id: issuer
+    generate: true
+    fund: true
+  - id: holder
+    generate: true
+    fund: true
+  - id: recipient
+    generate: true
+    fund: true
+assets:
+  - id: xlm
+    type: native
+  - id: claw-asset
+    type: issued
+    code: CLAW
+    issuer: issuer
+steps:
+  - id: issuer-enables-authorization-and-clawback
+    type: setIssuerFlags
+    account: issuer
+    authRequired: true
+    clawbackEnabled: true
+  - id: holder-trusts-claw-asset
+    type: changeTrust
+    account: holder
+    asset: claw-asset
+    limit: "1000"
+  - id: recipient-trusts-claw-asset
+    type: changeTrust
+    account: recipient
+    asset: claw-asset
+    limit: "1000"
+  - id: pay-holder-before-authorization
+    type: payment
+    from: issuer
+    to: holder
+    asset: claw-asset
+    amount: "10"
+  - id: authorize-holder-trustline
+    type: setTrustlineAuthorization
+    account: issuer
+    holder: holder
+    asset: claw-asset
+    authorized: true
+  - id: pay-holder-after-authorization
+    type: payment
+    from: issuer
+    to: holder
+    asset: claw-asset
+    amount: "10"
+  - id: claw-back-from-holder
+    type: clawback
+    account: issuer
+    from: holder
+    asset: claw-asset
+    amount: "4"
+  - id: revoke-holder-authorization
+    type: setTrustlineAuthorization
+    account: issuer
+    holder: holder
+    asset: claw-asset
+    authorized: false
+  - id: holder-pays-after-revocation
+    type: payment
+    from: holder
+    to: recipient
+    asset: claw-asset
+    amount: "1"
+assertions:
+  - type: stepFailedWith
+    step: pay-holder-before-authorization
+    transactionCode: tx_failed
+    operationCodes:
+      - op_not_authorized
+  - type: trustlineAuthorized
+    account: holder
+    asset: claw-asset
+    authorized: false
+  - type: trustlineAuthorized
+    account: recipient
+    asset: claw-asset
+    authorized: false
+  - type: stepSucceeded
+    step: pay-holder-after-authorization
+  - type: stepSucceeded
+    step: claw-back-from-holder
+  - type: transactionConfirmed
+    step: claw-back-from-holder
+  - type: stepFailedWith
+    step: holder-pays-after-revocation
+    transactionCode: tx_failed
+    operationCodes:
+      - op_src_not_authorized
+  - type: balanceEquals
+    account: holder
+    asset: claw-asset
+    amount: "6"
