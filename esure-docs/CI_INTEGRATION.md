@@ -141,14 +141,15 @@ cd esure-cli && node dist/cli.js run-suite xlm-payment issued-asset-payment --fa
 | --- | --- | --- |
 | Invocation (`run` or `run-suite`) | `<testsuites>` | `name="esure"`, aggregated `tests`, `failures`, `errors`, plus `skipped` (included **only** when `skipped > 0`) |
 | Scenario | `<testsuite>` | One per scenario in target order; `name="<scenarioId>"` (or raw target path/ID if `esure run` failed before loading the scenario), `tests`, `failures`, `errors`, plus `skipped="1"` on skipped suites |
-| Passing step | `<testcase .../>` | `classname="<scenarioId>"`, `name="step <step.id>: <step.message>"`, `time="0"` |
-| Failing step | `<testcase>` + `<failure>` | `<failure message="<step.message>" type="<step.type>"><step.message></failure>`; increments `failures` |
-| Passing assertion | `<testcase .../>` | `classname="<scenarioId>"`, `name="assertion <assertion.type>: <assertion.message>"`, `time="0"` |
+| Passing step | `<testcase>` + `<system-out>` | `classname="<scenarioId>"`, stable `name="step:<step.id>"`, `time="0"`; the readable step message is in `<system-out>` |
+| Failing step | `<testcase>` + `<failure>` | Stable `name="step:<step.id>"`; `<failure message="<step.message>" type="<step.type>"><step.message></failure>`; increments `failures` |
+| Passing assertion | `<testcase>` + `<system-out>` | `classname="<scenarioId>"`, stable `name="assertion:<assertion.type>:<occurrence>"`, `time="0"`; the readable assertion message is in `<system-out>` |
 | Failing assertion | `<testcase>` + `<failure>` | `<failure message="<assertion.message>" type="<assertion.type>"><assertion.message></failure>`; increments `failures` |
 | Scenario / execution error | `<testcase>` + `<error>` | Synthetic `<testcase classname="<scenarioId>" name="execution" time="0">` with `<error message="<error.message>" type="ExecutionError"><error.message></error>`; increments `errors` (not `failures`) and counts as `1` test |
 | Skipped scenario (`run-suite --fail-fast`) | `<testcase>` + `<skipped/>` | Synthetic `<testcase classname="<scenarioId>" name="execution" time="0"><skipped/></testcase>` inside a `<testsuite ... tests="1" failures="0" errors="0" skipped="1">`; counts as `1` test and `1` skipped |
 
 - **Expected ledger failures**: Negative-test scenarios (for example, `insufficient-xlm-balance`) where a Testnet operation fails with the expected ledger result code are marked `passed` by the ledger gateway and emitted as passing `<testcase .../>` elements with no `<failure>`.
+- **Stable testcase identity**: `classname` is the scenario ID; step testcase names use step IDs, and assertion testcase names use the assertion type plus its occurrence number. Display messages are output separately so changing wording does not change testcase identity.
 - **Escaping and sanitization**: All user-visible strings (`scenarioId`, step/assertion identifiers, types, and messages) are XML-escaped (`&`, `<`, `>`, `"`, `'`). Ephemeral Testnet secret seeds are never serialized into JUnit output.
 
 ### Duration Semantics
@@ -168,9 +169,15 @@ All examples below use sanitized Testnet-only scenario names and messages with n
 <?xml version="1.0" encoding="UTF-8"?>
 <testsuites name="esure" tests="3" failures="0" errors="0">
   <testsuite name="xlm-payment" tests="3" failures="0" errors="0">
-    <testcase classname="xlm-payment" name="step fund-accounts: Test accounts funded." time="0"/>
-    <testcase classname="xlm-payment" name="step send-xlm: Confirmed." time="0"/>
-    <testcase classname="xlm-payment" name="assertion balanceChangedBy: Balance for recipient/xlm changed by 5." time="0"/>
+    <testcase classname="xlm-payment" name="step:fund-accounts" time="0">
+      <system-out>Test accounts funded.</system-out>
+    </testcase>
+    <testcase classname="xlm-payment" name="step:send-xlm" time="0">
+      <system-out>Confirmed.</system-out>
+    </testcase>
+    <testcase classname="xlm-payment" name="assertion:balanceChangedBy:1" time="0">
+      <system-out>Balance for recipient/xlm changed by 5.</system-out>
+    </testcase>
   </testsuite>
 </testsuites>
 ```
@@ -181,10 +188,10 @@ All examples below use sanitized Testnet-only scenario names and messages with n
 <?xml version="1.0" encoding="UTF-8"?>
 <testsuites name="esure" tests="2" failures="2" errors="0">
   <testsuite name="xlm-payment" tests="2" failures="2" errors="0">
-    <testcase classname="xlm-payment" name="step send-xlm: Transaction submission timed out &amp; failed" time="0">
+    <testcase classname="xlm-payment" name="step:send-xlm" time="0">
       <failure message="Transaction submission timed out &amp; failed" type="payment">Transaction submission timed out &amp; failed</failure>
     </testcase>
-    <testcase classname="xlm-payment" name="assertion accountExists: Account does not exist &lt;timeout&gt;" time="0">
+    <testcase classname="xlm-payment" name="assertion:accountExists:1" time="0">
       <failure message="Account does not exist &lt;timeout&gt;" type="accountExists">Account does not exist &lt;timeout&gt;</failure>
     </testcase>
   </testsuite>
@@ -197,7 +204,9 @@ All examples below use sanitized Testnet-only scenario names and messages with n
 <?xml version="1.0" encoding="UTF-8"?>
 <testsuites name="esure" tests="3" failures="0" errors="1" skipped="1">
   <testsuite name="xlm-payment" tests="1" failures="0" errors="0">
-    <testcase classname="xlm-payment" name="step send-xlm: Confirmed." time="0"/>
+    <testcase classname="xlm-payment" name="step:send-xlm" time="0">
+      <system-out>Confirmed.</system-out>
+    </testcase>
   </testsuite>
   <testsuite name="issued-asset-payment" tests="1" failures="0" errors="1">
     <testcase classname="issued-asset-payment" name="execution" time="0">
